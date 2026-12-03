@@ -472,6 +472,25 @@
       "root_cause": "1) bot_control_api.py used shutil.copy2(profile_file, backup_file) which preserved the source profile file's historical mtime (e.g. from months earlier), causing newly created backups to immediately appear >30 days old to find -mtime +30. 2) cleanup_old_backups was only invoked inside switch_profile() and only matched trading_profile_backup_*.txt, omitting trader_state_*_backup_*.json. 3) Daily/weekly maintenance scripts lacked automated pruning of ad-hoc operational dumps.",
       "resolution": "1) Call os.utime(backup_file, None) after copying profile and state backup files so mtime reflects creation time. 2) Expand cleanup_old_backups in bot_control_api.py to prune both profile dumps and trader_state dumps and call it on reset as well. 3) Add automated pruning of stale operational dumps (>30 days) to backup-trading-data.sh. 4) Remove stale dump files from ~/backups on the VM to clear the active watchdog marker.",
       "verification_cmd": "pytest tradingbot-bots/tests/test_bot_control_api_coverage.py -k TestCleanupBackups && pytest tradingbot-services/tests/test_gateway_configuration.py -k test_backup_trading_data_script_verification_and_gated_pruning"
+    },
+    {
+      "id": "ERR_ADAPTIVE_FEEDBACK_FIRESTORE_BLOCKS_EXIT",
+      "patterns": [
+        "_reconcile_store_actions",
+        "Firestore run_query during on_exit_fill",
+        "adaptive_feedback_engine.py in _reconcile_store_actions",
+        "on_exit_fill blocked in Firestore"
+      ],
+      "symptom": "A filled trade's on_exit_fill callback stalls or raises while resolving adaptive feedback from Firestore. The callback may not finish persistence, exit telemetry, or exposure publication, and local pytest workers can hang during tests that construct traders or process exits.",
+      "affected_files": [
+        "trading/adaptive_feedback_engine.py",
+        "trading/strategies/sma_crossover_trader.py",
+        "trading/dashboard.py",
+        "tests/conftest.py"
+      ],
+      "root_cause": "AdaptiveFeedbackEngine._reconcile_store_actions streamed unresolved Firestore documents while called synchronously from resolve_position on the trade-exit path. Firestore stream iteration is lazy, so the RPC and retry budget ran outside the original construction-only try/except. SMACrossoverTrader.on_exit_fill did not isolate feedback exceptions from remaining exit bookkeeping. Separately, tests allowed implicit live Firestore client creation; on machines with ADC this caused real network calls and hung tests.",
+      "resolution": "Bound the Firestore stream with a short timeout and catch failures across both stream creation and lazy iteration. Catch adaptive resolution/evaluation failures in on_exit_fill so exit bookkeeping continues after a successful broker fill. In tests, refuse implicit Firestore.Client construction unless a test explicitly patches or injects a fake client, and add regressions for iteration failure and continued exit telemetry.",
+      "verification_cmd": "python3 -m pytest tests/test_adaptive_feedback_linkage_582.py tests/test_exit_telemetry_archive.py tests/test_audit_f_order_cancellation.py -q --no-cov"
     }
   ]
 }
