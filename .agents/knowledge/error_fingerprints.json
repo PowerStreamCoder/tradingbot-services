@@ -446,7 +446,7 @@
         "Failed to close bucket",
         "Failed to execute tick-queued exit for bucket"
       ],
-      "symptom": "Journalctl or log files print red errors '❌ [Exit] Failed to close bucket N via handler' and 'Exit failed via handler' even though the exit order was placed, filled normally in IBKR moments later, and trade logged to dashboard.",
+      "symptom": "Journalctl or log files print red errors '\u274c [Exit] Failed to close bucket N via handler' and 'Exit failed via handler' even though the exit order was placed, filled normally in IBKR moments later, and trade logged to dashboard.",
       "affected_files": [
         "trading/exit_handler.py",
         "trading/strategies/sma_crossover_trader.py"
@@ -491,6 +491,24 @@
       "root_cause": "AdaptiveFeedbackEngine._reconcile_store_actions streamed unresolved Firestore documents while called synchronously from resolve_position on the trade-exit path. Firestore stream iteration is lazy, so the RPC and retry budget ran outside the original construction-only try/except. SMACrossoverTrader.on_exit_fill did not isolate feedback exceptions from remaining exit bookkeeping. Separately, tests allowed implicit live Firestore client creation; on machines with ADC this caused real network calls and hung tests.",
       "resolution": "Bound the Firestore stream with a short timeout and catch failures across both stream creation and lazy iteration. Catch adaptive resolution/evaluation failures in on_exit_fill so exit bookkeeping continues after a successful broker fill. In tests, refuse implicit Firestore.Client construction unless a test explicitly patches or injects a fake client, and add regressions for iteration failure and continued exit telemetry.",
       "verification_cmd": "python3 -m pytest tests/test_adaptive_feedback_linkage_582.py tests/test_exit_telemetry_archive.py tests/test_audit_f_order_cancellation.py -q --no-cov"
+    },
+    {
+      "id": "ERR_ESCALATION_LADDER_REPLACES_LIVE_ORDER",
+      "patterns": [
+        "filled during step transition",
+        "cancel unconfirmed",
+        "Escalation step .* timeout: cancel unconfirmed",
+        "multiple same-side broker fills for one signal",
+        "limit_escalation orders filled seconds apart"
+      ],
+      "symptom": "One entry signal produces three or four full-size broker fills in the same direction seconds apart (e.g. 400 NVDA shares for a 100-share position). The router records only the first fill; the remaining shares are untracked, carry no stop, and are later booked as new positions after a restart.",
+      "affected_files": [
+        "trading/execution_manager.py",
+        "tests/test_escalation_replacement_guard.py"
+      ],
+      "root_cause": "The limit-escalation ladder only adopted a fill when orderStatus.status == 'Filled'. IBKR frequently reports the execution through orderStatus.filled/executions while the local status still reads Submitted, so the ladder treated a filled step as unfilled, cancelled it (often after it had already filled), and sent the next, higher-priced replacement. Every replacement could fill, creating repeated same-side positions the bot never booked. The adaptive path already failed closed on an unconfirmed cancel (#403); the ladder did not.",
+      "resolution": "Adopt any reported fill (orderStatus.filled > 0, or status Filled) at every step transition, using avgFillPrice with reference_price as fallback and capping quantity at the request size. Before replacing an order (next ladder step or final market fallback), require a confirmed terminal cancel (Cancelled/Inactive/Filled or isDone); otherwise fail closed with the order id so the async-fill monitor can still adopt a late fill.",
+      "verification_cmd": "python3 -m pytest tests/test_escalation_replacement_guard.py tests/test_scale_out_partial_qty_and_escalation_cancel.py tests/test_460_escalation_window_arithmetic.py tests/test_execution_manager_coverage.py -q --no-cov"
     }
   ]
 }
