@@ -509,6 +509,27 @@
       "root_cause": "The limit-escalation ladder only adopted a fill when orderStatus.status == 'Filled'. IBKR frequently reports the execution through orderStatus.filled/executions while the local status still reads Submitted, so the ladder treated a filled step as unfilled, cancelled it (often after it had already filled), and sent the next, higher-priced replacement. Every replacement could fill, creating repeated same-side positions the bot never booked. The adaptive path already failed closed on an unconfirmed cancel (#403); the ladder did not.",
       "resolution": "Adopt any reported fill (orderStatus.filled > 0, or status Filled) at every step transition, using avgFillPrice with reference_price as fallback and capping quantity at the request size. Before replacing an order (next ladder step or final market fallback), require a confirmed terminal cancel (Cancelled/Inactive/Filled or isDone); otherwise fail closed with the order id so the async-fill monitor can still adopt a late fill.",
       "verification_cmd": "python3 -m pytest tests/test_escalation_replacement_guard.py tests/test_scale_out_partial_qty_and_escalation_cancel.py tests/test_460_escalation_window_arithmetic.py tests/test_execution_manager_coverage.py -q --no-cov"
+    },
+    {
+      "id": "ERR_PARTIAL_FILL_BOOKED_AS_FULL",
+      "patterns": [
+        "Partial entry fill: booking",
+        "Partial exit fill .* shares remain",
+        "Exit order left working",
+        "still working .* not marking the position closed",
+        "booked the request size instead of the fill"
+      ],
+      "symptom": "The bot reports a position larger than the broker filled, or marks one closed when only part of the exit filled (or the exit order is still working). The next exit oversells, or residual shares are stranded without a stop.",
+      "affected_files": [
+        "trading/execution_manager.py",
+        "trading/base.py",
+        "trading/exit_handler.py",
+        "trading/strategies/sma_crossover_trader.py",
+        "tests/test_602_partial_fill_bookkeeping.py"
+      ],
+      "root_cause": "Every success path treated the request quantity as the fill quantity. The escalation guard can return success after cancelling an unfilled remainder (a terminal partial), and the outside-RTH path returns success for a limit order that is still working. enter_bucket booked the request size in both cases, _execute_sell_order treated a partial or zero-fill exit as a completed close, and the scale-out path deducted the requested trim instead of the shares that sold.",
+      "resolution": "Carry ExecutionResult.filled_quantity through BasePaperTrader.place_order as OrderExecutionResult. Book only the real fill: adopt a terminal partial at its filled quantity; when the remainder may still work (method limit_escalation_working), fail closed with the order id so the async monitor / execDetails path adopts the fills. A partly filled full exit stays active with the true remainder and the retry monitor closes the rest at a quantity-weighted average; a scale-out deducts only the shares that sold. Live bar-cycle entry flushes run on the execution thread; replay stays inline via _clock_provider.",
+      "verification_cmd": "python3 -m pytest tests/test_602_partial_fill_bookkeeping.py tests/test_escalation_replacement_guard.py tests/test_execution_manager_coverage.py tests/test_scale_out_partial_qty_and_escalation_cancel.py -q --no-cov"
     }
   ]
 }
