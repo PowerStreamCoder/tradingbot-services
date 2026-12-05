@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
+  "version": "1.6.0",
   "fingerprints": [
     {
       "id": "ERR_AUDITOR_HISTORICAL_BROKER_MISSING_FILL",
@@ -530,6 +530,29 @@
       "root_cause": "Every success path treated the request quantity as the fill quantity. The escalation guard can return success after cancelling an unfilled remainder (a terminal partial), and the outside-RTH path returns success for a limit order that is still working. enter_bucket booked the request size in both cases, _execute_sell_order treated a partial or zero-fill exit as a completed close, and the scale-out path deducted the requested trim instead of the shares that sold.",
       "resolution": "Carry ExecutionResult.filled_quantity through BasePaperTrader.place_order as OrderExecutionResult. Book only the real fill: adopt a terminal partial at its filled quantity; when the remainder may still work (method limit_escalation_working), fail closed with the order id so the async monitor / execDetails path adopts the fills. A partly filled full exit stays active with the true remainder and the retry monitor closes the rest at a quantity-weighted average; a scale-out deducts only the shares that sold. Live bar-cycle entry flushes run on the execution thread; replay stays inline via _clock_provider.",
       "verification_cmd": "python3 -m pytest tests/test_602_partial_fill_bookkeeping.py tests/test_escalation_replacement_guard.py tests/test_execution_manager_coverage.py tests/test_scale_out_partial_qty_and_escalation_cancel.py -q --no-cov"
+    },
+    {
+      "id": "ERR_OVERNIGHT_CARRY_GAP_EXCEEDS_STOP",
+      "patterns": [
+        "overnight_hold_guard_exit",
+        "gap_exceeds_stop_headroom",
+        "stale_or_delayed_quote",
+        "insufficient_gap_history",
+        "entry_cutoff:60m before",
+        "held into the next open and gapped"
+      ],
+      "symptom": "A position opened in the last hour of a session is carried into the next open even though the symbol's typical overnight gap is wider than its armed stop. The next session's first print gaps through the stop, producing a loss larger than the configured risk (Dec 2 NVDA: entry 15:11:54 ET, -4% gap, -$1,081 held plus -$1,899 booked at restart).",
+      "affected_files": [
+        "trading/entry_handler.py",
+        "trading/strategies/sma_crossover_trader.py",
+        "trading/config.py",
+        "trading/market_hours.py",
+        "trading/exit_telemetry.py",
+        "tests/test_overnight_hold_guard.py"
+      ],
+      "root_cause": "The only pre-close guard was the Friday/early-close weekend guard (#493/B6), which fires only on the last session before a closure and decides carry with a profit cushion (friday_gap_cushion_r), not with gap-vs-stop-width. Every other session had no entry cut-off and no carry test, so a late entry or an open position could be held through an overnight gap the stop could not contain. Paper also ran delayed market data, so a close decision was priced from a 15-minute-old quote.",
+      "resolution": "Added a generic pre-close rule: entries stop 60 minutes before the official close (13:00 ET early close; config floor 48 minutes). An open position is carried only when its per-symbol median absolute overnight gap (cached RTH hourly bars) is <= 0.75 x the effective stop width; insufficient history, a stale tick, delayed/frozen market data, or a gap above the ceiling flattens before the close. Covered-call buckets defer the stock leg to preserve the call->stock invariant. Decisions use eval_dt_et and expose _overnight_guard telemetry.",
+      "verification_cmd": "python3 -m pytest tests/test_overnight_hold_guard.py tests/test_friday_weekend_guard.py -q --no-cov"
     }
   ]
 }
