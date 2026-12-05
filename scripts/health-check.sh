@@ -18,7 +18,8 @@
 #   non-zero exit would make cron report a "failure" for a perfectly faithful
 #   observation, and health-check.log would drown in noise. Faults are reported
 #   with their own severity, and repeated runs are throttled to one email per
-#   fault per hour by notify_alert.py (via --min-interval).
+#   fault per day by notify_alert.py (via --min-interval, once per local day per
+#   dedup key).
 # * A successful check that previously failed emits a one-off RECOVERED notice,
 #   tracked with a marker file per check under logs/health-state/.
 # * Checks are independent, so one broken dependency cannot mask the rest. The
@@ -49,7 +50,7 @@ CHECK_LIVE_GATEWAY="${CHECK_LIVE_GATEWAY:-auto}"
 LIVE_GATEWAY_MARKET_HOURS_ONLY="${LIVE_GATEWAY_MARKET_HOURS_ONLY:-1}"
 DISK_THRESHOLD_PCT="${DISK_THRESHOLD_PCT:-80}"
 MEM_AVAIL_FLOOR_PCT="${MEM_AVAIL_FLOOR_PCT:-10}"
-REPEAT_INTERVAL_SECONDS="${REPEAT_INTERVAL_SECONDS:-3600}"
+REPEAT_INTERVAL_SECONDS="${REPEAT_INTERVAL_SECONDS:-86400}"
 
 DRY_RUN_FLAG=""
 if [ "${HEALTH_CHECK_DRY_RUN:-0}" = "1" ]; then

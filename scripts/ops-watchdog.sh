@@ -22,12 +22,12 @@
 #      backup snapshots, and stray *.out redirection files.
 #
 # It reuses health-check.sh's contract exactly: ALWAYS exits 0 (it is a reporter,
-# not a unit whose failure means anything), one email per fault per hour via
-# notify_alert.py --min-interval, onset/recovery tracked with marker files under
-# logs/health-state/, and HEALTH_CHECK_DRY_RUN-style dry run. At the end it also
-# publishes a compact snapshot to Firestore (system_health/current) so the
-# notification service can fold VM health into the 16:00 ET daily digest; that
-# publish is best-effort and never affects alerting.
+# not a unit whose failure means anything), one email per fault per day via
+# notify_alert.py --min-interval (once per local day per dedup key), onset/recovery
+# tracked with marker files under logs/health-state/, and HEALTH_CHECK_DRY_RUN-style
+# dry run. At the end it also publishes a compact snapshot to Firestore
+# (system_health/current) so the notification service can fold VM health into the
+# 16:00 ET daily digest; that publish is best-effort and never affects alerting.
 #
 # Set OPS_WATCHDOG_DRY_RUN=1 to print alerts instead of sending them (used to
 # verify the wiring off the VM — the Linux-only checks degrade to "no alert").
@@ -62,7 +62,7 @@ BACKUP_MAX_GB="${BACKUP_MAX_GB:-5}"
 BACKUP_MAX_AGE_DAYS="${BACKUP_MAX_AGE_DAYS:-30}"
 BACKUP_MAX_HOURS="${BACKUP_MAX_HOURS:-50}"
 TELEMETRY_RETENTION_DAYS="${TELEMETRY_RETENTION_DAYS:-14}"
-REPEAT_INTERVAL_SECONDS="${REPEAT_INTERVAL_SECONDS:-3600}"
+REPEAT_INTERVAL_SECONDS="${REPEAT_INTERVAL_SECONDS:-86400}"
 IB_PAPER_PORT="${IB_PAPER_PORT:-4002}"
 IB_LIVE_PORT="${IB_LIVE_PORT:-4001}"
 CHECK_LIVE_GATEWAY="${CHECK_LIVE_GATEWAY:-auto}"
