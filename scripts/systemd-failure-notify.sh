@@ -6,7 +6,7 @@
 #
 # Assembles an actionable message (unit name, systemd's own failure verdict, and
 # the tail of the unit's journal) and hands it to services/notify_alert.py, which
-# delivers it over SMTP. Repeats for the same unit are throttled to once per hour
+# delivers it over SMTP. Repeats for the same unit are throttled to once per day
 # by the CLI, so a crash-looping unit cannot storm the operator's inbox.
 #
 # This script must never itself fail the notifier unit: the operator already has
@@ -45,7 +45,7 @@ journal=$(journalctl -u "$UNIT" -n "$JOURNAL_TAIL_LINES" --no-pager 2>/dev/null 
     --title "Service failed: ${UNIT}" \
     --message - \
     --dedup-key "systemd-failure:${UNIT}" \
-    --min-interval 3600 || true
+    --min-interval 86400 || true
 
 # Always succeed: the notification attempt is the whole job. A non-zero exit here
 # would only add a second, less useful failed unit to the picture.
