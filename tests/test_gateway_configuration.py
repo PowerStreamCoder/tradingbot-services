@@ -606,6 +606,68 @@ class TestWatchdogAuditVerdict(unittest.TestCase):
         )
         self.assertIn("sudo systemctl enable --now sentinel-audit.timer", content)
 
+    def test_watchdog_medium_alerts_write_issue_json_without_individual_emails(self):
+        """Medium VM ops issues persist *.issue.json for the daily digest and skip notify_alert.py."""
+        import json
+        import shutil
+        import tempfile
+
+        td = tempfile.mkdtemp(prefix="watchdog_medium_digest_")
+        try:
+            logs_dir = os.path.join(td, "logs")
+            state_dir = os.path.join(logs_dir, "health-state")
+            src_dir = os.path.join(td, "tradingbots")
+            reports_dir = os.path.join(td, "reports")
+            os.makedirs(state_dir, exist_ok=True)
+            os.makedirs(src_dir, exist_ok=True)
+            os.makedirs(reports_dir, exist_ok=True)
+
+            cruft = os.path.join(src_dir, "stray.bak")
+            with open(cruft, "w") as f:
+                f.write("old")
+
+            notify_calls = os.path.join(td, "notify_calls.log")
+            fake_notify = os.path.join(td, "fake_notify.py")
+            with open(fake_notify, "w") as f:
+                f.write(
+                    "import sys\n"
+                    f"with open({notify_calls!r}, 'a') as fh:\n"
+                    "    fh.write(' '.join(sys.argv[1:]) + '\\n')\n"
+                )
+
+            env = os.environ.copy()
+            env.update({
+                "OPS_WATCHDOG_LOG_DIR": logs_dir,
+                "HYGIENE_DIRS": src_dir,
+                "AUDITOR_REPORTS_DIR": reports_dir,
+                "NOTIFY_CLI": fake_notify,
+                "PYTHON_BIN": "python3",
+                "SNAPSHOT_CLI": os.path.join(td, "missing_snapshot.py"),
+            })
+            res = subprocess.run(["bash", self.watchdog_script], env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            issue_path = os.path.join(state_dir, "hygiene-cruft.issue.json")
+            self.assertTrue(os.path.exists(issue_path))
+            payload = json.loads(open(issue_path).read())
+            self.assertEqual(payload["key"], "hygiene-cruft")
+            self.assertEqual(payload["priority"], "medium")
+            self.assertEqual(payload["source"], "vm-ops")
+            self.assertFalse(os.path.exists(notify_calls), "medium fault must not invoke notify_alert.py")
+
+            # Clear the cruft and re-run hygiene: marker and issue file must clear without an email
+            os.remove(cruft)
+            date_marker = os.path.join(state_dir, "hygiene-last-run-date")
+            if os.path.exists(date_marker):
+                os.remove(date_marker)
+            res2 = subprocess.run(["bash", self.watchdog_script], env=env, capture_output=True, text=True)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertFalse(os.path.exists(issue_path))
+            self.assertFalse(os.path.exists(os.path.join(state_dir, "hygiene-cruft")))
+            self.assertFalse(os.path.exists(notify_calls), "medium recovery must not invoke notify_alert.py")
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
