@@ -22,12 +22,14 @@
 #      backup snapshots, and stray *.out redirection files.
 #
 # It reuses health-check.sh's contract exactly: ALWAYS exits 0 (it is a reporter,
-# not a unit whose failure means anything), one email per fault per day via
-# notify_alert.py --min-interval (once per local day per dedup key), onset/recovery
-# tracked with marker files under logs/health-state/, and HEALTH_CHECK_DRY_RUN-style
-# dry run. At the end it also publishes a compact snapshot to Firestore
-# (system_health/current) so the notification service can fold VM health into the
-# 16:00 ET daily digest; that publish is best-effort and never affects alerting.
+# not a unit whose failure means anything), one email per critical/high fault per
+# day via notify_alert.py --min-interval (once per local day per dedup key),
+# onset/recovery tracked with marker files under logs/health-state/, and
+# HEALTH_CHECK_DRY_RUN-style dry run. Medium/low faults are recorded as
+# *.issue.json files under logs/health-state/ instead of emailing individually,
+# and published to Firestore (system_health/current) so notification-service
+# includes them in the single daily verification email alongside the 16:00 ET
+# health snapshot; that publish is best-effort and never affects alerting.
 #
 # Set OPS_WATCHDOG_DRY_RUN=1 to print alerts instead of sending them (used to
 # verify the wiring off the VM — the Linux-only checks degrade to "no alert").
@@ -143,19 +145,64 @@ email_alert() {
         $DRY_RUN_FLAG >> "$LOG_FILE" 2>&1 || true
 }
 
+write_issue_file() {
+    local issue_file="$1" key="$2" priority="$3" title="$4" message="$5" seen_at="$6"
+    local py="$PYTHON_BIN"
+    command -v "$py" >/dev/null 2>&1 || py="$(command -v python3 || true)"
+    [ -n "$py" ] || return 0
+    "$py" - "$issue_file" "$key" "$priority" "$title" "$message" "$seen_at" <<'PY' 2>/dev/null || true
+import json
+import os
+import sys
+import tempfile
+
+path, key, priority, title, message, seen_at = sys.argv[1:7]
+first_seen = seen_at
+if os.path.exists(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            prev = json.load(fh)
+        if isinstance(prev, dict) and prev.get("first_seen"):
+            first_seen = str(prev["first_seen"])
+    except Exception:
+        pass
+
+payload = {
+    "key": key,
+    "priority": priority.lower(),
+    "title": title,
+    "message": message,
+    "source": "vm-ops",
+    "first_seen": first_seen,
+    "last_seen": seen_at,
+}
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".issue-", suffix=".tmp")
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=2, sort_keys=True)
+    fh.write("\n")
+os.replace(tmp, path)
+PY
+}
+
 # report <ok 0|1> <key> <priority> <title> <message>
-# Mirrors health-check.sh: ok=0 clears a standing fault (one-off RECOVERED
-# notice); ok=1 records onset locally and re-arms the throttled email.
+# Mirrors health-check.sh for critical/high faults: ok=0 clears a standing fault
+# (one-off RECOVERED notice); ok=1 records onset locally and re-arms the
+# throttled email. Medium/low faults are persisted as *.issue.json files for the
+# daily verification digest rather than emailed individually.
 report() {
     local ok="$1" key="$2" priority="$3" title="$4" message="$5"
     local marker="$STATE_DIR/$key"
+    local issue_file="$STATE_DIR/${key}.issue.json"
 
     if [ "$ok" -eq 0 ]; then
+        rm -f "$issue_file"
         if [ -f "$marker" ]; then
             rm -f "$marker"
             local line="RECOVERED: $title (cleared $(now))"
             echo "[$(now)] $line" | tee -a "$ALERT_FILE"
-            email_alert "medium" "vm-ops:recovered:$key" "RECOVERED: $title" "$line" 0
+            if [ "$priority" != "medium" ] && [ "$priority" != "low" ]; then
+                email_alert "medium" "vm-ops:recovered:$key" "RECOVERED: $title" "$line" 0
+            fi
         fi
         return 0
     fi
@@ -163,6 +210,10 @@ report() {
     if [ ! -f "$marker" ]; then
         : > "$marker"
         echo "[$(now)] FAIL [$priority] $title :: $message" | tee -a "$ALERT_FILE"
+    fi
+    if [ "$priority" = "medium" ] || [ "$priority" = "low" ]; then
+        write_issue_file "$issue_file" "$key" "$priority" "$title" "$message" "$(now)"
+        return 0
     fi
     email_alert "$priority" "vm-ops:$key" "$title" "$message"
 }
@@ -490,14 +541,21 @@ else
     report 0 ownership high "Runtime files not owned by ${BOT_USER}" ""
 fi
 
-# 5. Filesystem hygiene (once per day) ----------------------------------------
-# These scans are cheaper than a trade but still pointless to run every 15 min.
-# Gate to the first run of each calendar day using a dated marker.
+# 5. Filesystem hygiene (once per day, or re-check while a hygiene fault is open)
+# These scans are cheaper than a trade but still pointless to run every 15 min
+# when healthy. Gate to the first run of each calendar day using a dated marker,
+# unless a standing hygiene fault exists so mid-day fixes clear promptly.
 HYGIENE_MARKER="$STATE_DIR/hygiene-last-run-date"
 today=$(date +%Y-%m-%d)
 run_hygiene=1
 if [ -f "$HYGIENE_MARKER" ] && [ "$(cat "$HYGIENE_MARKER" 2>/dev/null)" = "$today" ]; then
     run_hygiene=0
+    for open_hygiene in "$STATE_DIR"/hygiene-*.issue.json; do
+        if [ -e "$open_hygiene" ]; then
+            run_hygiene=1
+            break
+        fi
+    done
 fi
 backups_ok=1
 if [ "$run_hygiene" -eq 1 ]; then
@@ -638,7 +696,8 @@ SNAP_BACKUPS_OK=$backups_ok
 # Publish the snapshot for the daily digest (best-effort; never fatal). Only
 # pass flags we actually measured so unknown fields are stored as null.
 snap_args=(--stale-locks "$SNAP_STALE_LOCKS" --missed-runs "$SNAP_MISSED_RUNS" \
-           --backups-ok "$SNAP_BACKUPS_OK" --ownership-ok "$SNAP_OWNERSHIP_OK")
+           --backups-ok "$SNAP_BACKUPS_OK" --ownership-ok "$SNAP_OWNERSHIP_OK" \
+           --issues-dir "$STATE_DIR")
 [ -n "$SNAP_DISK" ] && snap_args+=(--disk-pct "$SNAP_DISK")
 [ -n "$SNAP_SWAP" ] && snap_args+=(--swap-used-mb "$SNAP_SWAP")
 if [ -z "$DRY_RUN_FLAG" ]; then
