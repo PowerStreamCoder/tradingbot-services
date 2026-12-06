@@ -655,11 +655,9 @@ class TestWatchdogAuditVerdict(unittest.TestCase):
             self.assertEqual(payload["source"], "vm-ops")
             self.assertFalse(os.path.exists(notify_calls), "medium fault must not invoke notify_alert.py")
 
-            # Clear the cruft and re-run hygiene: marker and issue file must clear without an email
+            # Clear the cruft WITHOUT resetting hygiene-last-run-date: open hygiene issue
+            # must trigger a re-check and clear both marker and *.issue.json promptly.
             os.remove(cruft)
-            date_marker = os.path.join(state_dir, "hygiene-last-run-date")
-            if os.path.exists(date_marker):
-                os.remove(date_marker)
             res2 = subprocess.run(["bash", self.watchdog_script], env=env, capture_output=True, text=True)
             self.assertEqual(res2.returncode, 0, res2.stderr)
             self.assertFalse(os.path.exists(issue_path))

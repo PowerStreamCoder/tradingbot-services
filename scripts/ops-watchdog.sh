@@ -541,14 +541,21 @@ else
     report 0 ownership high "Runtime files not owned by ${BOT_USER}" ""
 fi
 
-# 5. Filesystem hygiene (once per day) ----------------------------------------
-# These scans are cheaper than a trade but still pointless to run every 15 min.
-# Gate to the first run of each calendar day using a dated marker.
+# 5. Filesystem hygiene (once per day, or re-check while a hygiene fault is open)
+# These scans are cheaper than a trade but still pointless to run every 15 min
+# when healthy. Gate to the first run of each calendar day using a dated marker,
+# unless a standing hygiene fault exists so mid-day fixes clear promptly.
 HYGIENE_MARKER="$STATE_DIR/hygiene-last-run-date"
 today=$(date +%Y-%m-%d)
 run_hygiene=1
 if [ -f "$HYGIENE_MARKER" ] && [ "$(cat "$HYGIENE_MARKER" 2>/dev/null)" = "$today" ]; then
     run_hygiene=0
+    for open_hygiene in "$STATE_DIR"/hygiene-*.issue.json; do
+        if [ -e "$open_hygiene" ]; then
+            run_hygiene=1
+            break
+        fi
+    done
 fi
 backups_ok=1
 if [ "$run_hygiene" -eq 1 ]; then
