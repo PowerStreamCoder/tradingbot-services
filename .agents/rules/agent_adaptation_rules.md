@@ -68,7 +68,7 @@ When a new bug or unexpected failure is identified and fixed:
      | Question | Command |
      |---|---|
      | Is the manager up? | `ssh -i ~/.ssh/tradingbot_deploy i030983@$IP 'systemctl is-active trading-bot-manager'` |
-     | How many bots are actually trading? | `ssh -i ~/.ssh/tradingbot_deploy i030983@$IP 'ps -eo cmd \| grep "[l]auncher.py" \| wc -l'` |
+     | How many bots are actually trading? | `ssh -i ~/.ssh/tradingbot_deploy i030983@$IP 'ps -eo cmd \| grep "[U]niversalSMABot.py" \| wc -l'` |
      | When does the fleet start/stop? | `ssh -i ~/.ssh/tradingbot_deploy i030983@$IP 'systemctl list-timers --all \| grep trading-bot-manager'` |
      | Which commit is live? | `ssh -i ~/.ssh/tradingbot_deploy i030983@$IP 'cat $HOME/backups/bots/latest_deployed_commit.txt'` |
      | What did the manager just do? | `ssh -i ~/.ssh/tradingbot_deploy i030983@$IP 'journalctl -u trading-bot-manager -n 40 --no-pager'` |
