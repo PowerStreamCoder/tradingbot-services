@@ -97,16 +97,16 @@ class TestGatewayConfiguration(unittest.TestCase):
         self.assertIn("Refusing to start the ${LIVE_MEM_LIMIT} Live Gateway", content)
 
     def test_health_check_parses_docker_memory_percent(self):
-        """The live gateway monitor reads container memory, not host RAM."""
+        """Gateway memory monitoring reads container memory, not host RAM."""
         with open(self.health_script, "r") as f:
             content = f.read()
-        start = content.index("live_gateway_memory_pct() {")
+        start = content.index("container_memory_pct() {")
         end = content.index("\n}", start) + 2
         function = content[start:end]
         script = (
             'docker() { printf "%s\\n" "$MOCK_DOCKER_MEM"; }\n'
             + function
-            + "\nlive_gateway_memory_pct\n"
+            + "\ncontainer_memory_pct ib-gateway-live\n"
         )
         env = os.environ.copy()
         env["MOCK_DOCKER_MEM"] = "81.25%"
