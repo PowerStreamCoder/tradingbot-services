@@ -38,11 +38,17 @@ class TestGatewayConfiguration(unittest.TestCase):
             self.assertEqual(svc.get("mem_limit"), "512m")
             self.assertEqual(svc.get("memswap_limit"), "512m")
 
-            # Verify JVM heap ceiling via JAVA_HEAP_SIZE (numeric MB, Blocker 1 fix)
+            # Keep each JVM heap below its container cap; Live needs more native
+            # memory headroom because its market-data clients share the gateway.
             env = svc.get("environment", [])
+            expected_heap = (
+                "JAVA_HEAP_SIZE=384"
+                if svc_name == "ib-gateway-paper"
+                else "JAVA_HEAP_SIZE=192"
+            )
             self.assertIn(
-                "JAVA_HEAP_SIZE=384", env,
-                f"Service '{svc_name}' must configure JAVA_HEAP_SIZE=384 for gnzsnz/ib-gateway"
+                expected_heap, env,
+                f"Service '{svc_name}' must configure {expected_heap} for gnzsnz/ib-gateway"
             )
 
             # Verify loopback-only port bindings

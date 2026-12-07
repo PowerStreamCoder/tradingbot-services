@@ -3,8 +3,9 @@
 # Operational management tool for Dual Interactive Brokers Gateways (Phase 1).
 #
 # Codifies container execution so gateway management is reproducible, versioned
-# in Git, and enforces strict memory limits (--memory=512m, --memory-swap=512m,
-# JAVA_HEAP_SIZE=384) to protect the 4 GB VM from OOM/swap saturation.
+# in Git, and enforces strict memory limits (--memory=512m, --memory-swap=512m).
+# The Paper Gateway uses JAVA_HEAP_SIZE=384; the Live Gateway uses 192 to leave
+# room for JVM native memory under the same 512 MiB cgroup limit.
 #
 # Usage:
 #   manage-gateways.sh status
@@ -21,6 +22,7 @@ PAPER_ENV="/home/i030983/.ibgateway.env"
 LIVE_ENV="/home/i030983/.ibgateway-live.env"
 MEM_LIMIT="512m"
 JAVA_HEAP_SIZE="384"
+LIVE_JAVA_HEAP_SIZE="192"
 
 # Check if a TCP port is listening locally
 is_port_listening() {
@@ -141,7 +143,7 @@ start_live() {
         docker rm ib-gateway-live 2>/dev/null || true
     fi
 
-    echo "Launching ib-gateway-live with --memory=${MEM_LIMIT}, --memory-swap=${MEM_LIMIT}, JAVA_HEAP_SIZE=${JAVA_HEAP_SIZE}..."
+    echo "Launching ib-gateway-live with --memory=${MEM_LIMIT}, --memory-swap=${MEM_LIMIT}, JAVA_HEAP_SIZE=${LIVE_JAVA_HEAP_SIZE}..."
     docker run -d \
         --name ib-gateway-live \
         --restart no \
@@ -150,7 +152,7 @@ start_live() {
         --env-file "$LIVE_ENV" \
         -e TRADING_MODE=live \
         -e TWS_PORT=4001 \
-        -e JAVA_HEAP_SIZE="${JAVA_HEAP_SIZE}" \
+        -e JAVA_HEAP_SIZE="${LIVE_JAVA_HEAP_SIZE}" \
         -p 127.0.0.1:4001:4003 \
         -p 127.0.0.1:4003:4003 \
         -p 127.0.0.1:5901:5900 \
