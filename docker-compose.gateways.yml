@@ -1,7 +1,7 @@
 # Docker Compose configuration for Dual Interactive Brokers Gateways (Phase 1)
 # Ref: SIMULTANEOUS_PAPER_LIVE_TRADING_DESIGN.md §2.1, §2.2
-# Host memory limit: 512 MB per container. Keep JVM heap below the cap to leave
-# room for native JVM and gateway memory.
+# Memory limits: Paper 512 MiB; Live 768 MiB. The Live limit requires a host with
+# at least 4 GiB RAM. Keep each JVM heap below its cap for native-memory headroom.
 
 services:
   ib-gateway-paper:
@@ -25,8 +25,8 @@ services:
     image: ghcr.io/gnzsnz/ib-gateway:stable
     container_name: ib-gateway-live
     restart: "no"
-    mem_limit: 512m
-    memswap_limit: 512m
+    mem_limit: 768m
+    memswap_limit: 768m
     env_file:
       - /home/i030983/.ibgateway-live.env
     environment:

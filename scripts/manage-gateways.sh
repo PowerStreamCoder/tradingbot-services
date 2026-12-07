@@ -3,9 +3,9 @@
 # Operational management tool for Dual Interactive Brokers Gateways (Phase 1).
 #
 # Codifies container execution so gateway management is reproducible, versioned
-# in Git, and enforces strict memory limits (--memory=512m, --memory-swap=512m).
-# The Paper Gateway uses JAVA_HEAP_SIZE=384; the Live Gateway uses 192 to leave
-# room for JVM native memory under the same 512 MiB cgroup limit.
+# in Git, and enforces strict memory limits (Paper 512m; Live 768m).
+# The Live Gateway requires a >=4 GiB host and has a 192 MiB heap to leave room
+# for JVM native memory under its larger cgroup limit.
 #
 # Usage:
 #   manage-gateways.sh status
@@ -21,6 +21,8 @@ IMAGE="${IB_GATEWAY_IMAGE:-ghcr.io/gnzsnz/ib-gateway:stable}"
 PAPER_ENV="/home/i030983/.ibgateway.env"
 LIVE_ENV="/home/i030983/.ibgateway-live.env"
 MEM_LIMIT="512m"
+LIVE_MEM_LIMIT="768m"
+MIN_LIVE_HOST_MEM_MB="3800"
 JAVA_HEAP_SIZE="384"
 LIVE_JAVA_HEAP_SIZE="192"
 
@@ -137,18 +139,25 @@ start_live() {
         exit 1
     fi
 
+    host_mem_mb=$(free -m 2>/dev/null | awk '/^Mem:/ {print $2}')
+    if ! [[ "$host_mem_mb" =~ ^[0-9]+$ ]] || [ "$host_mem_mb" -lt "$MIN_LIVE_HOST_MEM_MB" ]; then
+        echo "❌ Refusing to start the ${LIVE_MEM_LIMIT} Live Gateway on a host with ${host_mem_mb:-unknown} MiB RAM."
+        echo "Resize the VM to at least 4 GiB before applying the Live Gateway memory limit."
+        exit 1
+    fi
+
     if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "ib-gateway-live"; then
         echo "Found existing ib-gateway-live container. Removing old instance..."
         docker stop ib-gateway-live 2>/dev/null || true
         docker rm ib-gateway-live 2>/dev/null || true
     fi
 
-    echo "Launching ib-gateway-live with --memory=${MEM_LIMIT}, --memory-swap=${MEM_LIMIT}, JAVA_HEAP_SIZE=${LIVE_JAVA_HEAP_SIZE}..."
+    echo "Launching ib-gateway-live with --memory=${LIVE_MEM_LIMIT}, --memory-swap=${LIVE_MEM_LIMIT}, JAVA_HEAP_SIZE=${LIVE_JAVA_HEAP_SIZE}..."
     docker run -d \
         --name ib-gateway-live \
         --restart no \
-        --memory="${MEM_LIMIT}" \
-        --memory-swap="${MEM_LIMIT}" \
+        --memory="${LIVE_MEM_LIMIT}" \
+        --memory-swap="${LIVE_MEM_LIMIT}" \
         --env-file "$LIVE_ENV" \
         -e TRADING_MODE=live \
         -e TWS_PORT=4001 \

@@ -35,8 +35,9 @@ class TestGatewayConfiguration(unittest.TestCase):
         for svc_name in ["ib-gateway-paper", "ib-gateway-live"]:
             svc = services[svc_name]
             # Verify memory and swap limits
-            self.assertEqual(svc.get("mem_limit"), "512m")
-            self.assertEqual(svc.get("memswap_limit"), "512m")
+            expected_limit = "512m" if svc_name == "ib-gateway-paper" else "768m"
+            self.assertEqual(svc.get("mem_limit"), expected_limit)
+            self.assertEqual(svc.get("memswap_limit"), expected_limit)
 
             # Keep each JVM heap below its container cap; Live needs more native
             # memory headroom because its market-data clients share the gateway.
@@ -50,6 +51,10 @@ class TestGatewayConfiguration(unittest.TestCase):
                 expected_heap, env,
                 f"Service '{svc_name}' must configure {expected_heap} for gnzsnz/ib-gateway"
             )
+
+            if svc_name == "ib-gateway-live":
+                self.assertEqual(svc.get("restart"), "no")
+                self.assertIn("127.0.0.1:4001:4003", svc.get("ports", []))
 
             # Verify loopback-only port bindings
             ports = svc.get("ports", [])
@@ -81,6 +86,77 @@ class TestGatewayConfiguration(unittest.TestCase):
         """Verify health-check.sh passes bash syntax check."""
         res = subprocess.run(["bash", "-n", self.health_script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"Syntax error in health-check.sh: {res.stderr}")
+
+    def test_gateway_launcher_requires_four_gib_host_for_live_limit(self):
+        """The 768 MiB live limit must not be launched on the current 2 GiB host."""
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        self.assertIn('LIVE_MEM_LIMIT="768m"', content)
+        self.assertIn('MIN_LIVE_HOST_MEM_MB="3800"', content)
+        self.assertIn('--memory="${LIVE_MEM_LIMIT}"', content)
+        self.assertIn("Refusing to start the ${LIVE_MEM_LIMIT} Live Gateway", content)
+
+    def test_health_check_parses_docker_memory_percent(self):
+        """The live gateway monitor reads container memory, not host RAM."""
+        with open(self.health_script, "r") as f:
+            content = f.read()
+        start = content.index("live_gateway_memory_pct() {")
+        end = content.index("\n}", start) + 2
+        function = content[start:end]
+        script = (
+            'docker() { printf "%s\\n" "$MOCK_DOCKER_MEM"; }\n'
+            + function
+            + "\nlive_gateway_memory_pct\n"
+        )
+        env = os.environ.copy()
+        env["MOCK_DOCKER_MEM"] = "81.25%"
+        result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "81.25")
+
+    def test_alert_dedup_key_is_new_after_recovery(self):
+        """A recurrence after recovery must not reuse the previous 24-hour throttle key."""
+        import shlex
+        import tempfile
+
+        for script_path, source_name in (
+            (self.health_script, "vm-health"),
+            (self.watchdog_script, "vm-ops"),
+        ):
+            with self.subTest(source=source_name), tempfile.TemporaryDirectory() as td:
+                with open(script_path, "r") as f:
+                    content = f.read()
+                start = content.index("report() {")
+                end = content.index("\n}", start) + 2
+                report_function = content[start:end]
+                state_dir = os.path.join(td, "health-state")
+                os.makedirs(state_dir)
+                calls_file = os.path.join(td, "notify-calls.txt")
+                script = f"""
+                set -u
+                STATE_DIR={shlex.quote(state_dir)}
+                ALERT_FILE={shlex.quote(os.path.join(td, "health-alerts.log"))}
+                NOTIFY_CALLS={shlex.quote(calls_file)}
+                ALERTS=0
+                TEST_EPOCH=100
+                now() {{ printf 'test-time\\n'; }}
+                date() {{ printf '%s\\n' "$TEST_EPOCH"; }}
+                email_alert() {{ printf '%s\\n' "$2" >> "$NOTIFY_CALLS"; }}
+                {report_function}
+                report 1 gateway critical "Gateway down" "test"
+                report 1 gateway critical "Gateway down" "test"
+                report 0 gateway critical "Gateway down" ""
+                TEST_EPOCH=101
+                report 1 gateway critical "Gateway down" "test"
+                """
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with open(calls_file, "r") as f:
+                    calls = [line.strip() for line in f]
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(calls[0], calls[1], "repeats in one incident should share a throttle key")
+                self.assertIn(f"{source_name}:recovered:gateway", calls[2])
+                self.assertNotEqual(calls[0], calls[3], "a new incident must get a fresh throttle key")
 
     def test_ops_watchdog_bash_syntax(self):
         """Verify ops-watchdog.sh passes bash syntax check."""

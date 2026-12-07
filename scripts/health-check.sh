@@ -17,9 +17,8 @@
 # * This script always exits 0. It is a *reporter*, not a systemd unit: a
 #   non-zero exit would make cron report a "failure" for a perfectly faithful
 #   observation, and health-check.log would drown in noise. Faults are reported
-#   with their own severity, and repeated runs are throttled to one email per
-#   fault per day by notify_alert.py (via --min-interval, once per local day per
-#   dedup key).
+#   with their own severity, and repeated runs within an incident are throttled
+#   by notify_alert.py. A recovered fault gets a new incident key if it recurs.
 # * A successful check that previously failed emits a one-off RECOVERED notice,
 #   tracked with a marker file per check under logs/health-state/.
 # * Checks are independent, so one broken dependency cannot mask the rest. The
@@ -48,6 +47,8 @@ IB_PAPER_PORT="${IB_PAPER_PORT:-$IB_PORT}"
 IB_LIVE_PORT="${IB_LIVE_PORT:-4001}"
 CHECK_LIVE_GATEWAY="${CHECK_LIVE_GATEWAY:-auto}"
 LIVE_GATEWAY_MARKET_HOURS_ONLY="${LIVE_GATEWAY_MARKET_HOURS_ONLY:-1}"
+LIVE_GATEWAY_MEM_WARN_PCT="${LIVE_GATEWAY_MEM_WARN_PCT:-70}"
+LIVE_GATEWAY_MEM_CRIT_PCT="${LIVE_GATEWAY_MEM_CRIT_PCT:-80}"
 DISK_THRESHOLD_PCT="${DISK_THRESHOLD_PCT:-80}"
 MEM_AVAIL_FLOOR_PCT="${MEM_AVAIL_FLOOR_PCT:-10}"
 REPEAT_INTERVAL_SECONDS="${REPEAT_INTERVAL_SECONDS:-86400}"
@@ -87,10 +88,11 @@ email_alert() {
 
 # report <ok 0|1> <key> <priority> <title> <message>
 # ok=0 clears the fault (announcing recovery if it was standing); ok=1 records the
-# fault onset locally and re-arms the throttled email on every run.
+# fault onset locally and uses a stable, incident-specific email dedup key.
 report() {
     local ok="$1" key="$2" priority="$3" title="$4" message="$5"
     local marker="$STATE_DIR/$key"
+    local incident_id
 
     if [ "$ok" -eq 0 ]; then
         if [ -f "$marker" ]; then
@@ -105,10 +107,17 @@ report() {
 
     ALERTS=$((ALERTS + 1))
     if [ ! -f "$marker" ]; then
-        : > "$marker"
+        incident_id="$(date +%s)-$$"
+        printf '%s\n' "$incident_id" > "$marker"
         echo "[$(now)] FAIL [$priority] $title :: $message" | tee -a "$ALERT_FILE"
+    else
+        incident_id=$(cat "$marker" 2>/dev/null || true)
+        if [ -z "$incident_id" ]; then
+            incident_id="$(date +%s)-$$"
+            printf '%s\n' "$incident_id" > "$marker"
+        fi
     fi
-    email_alert "$priority" "vm-health:$key" "$title" "$message"
+    email_alert "$priority" "vm-health:$key:$incident_id" "$title" "$message"
 }
 
 # Check if a TCP port is listening locally (portable across Linux ss and macOS/BSD lsof/netstat)
@@ -122,6 +131,17 @@ is_port_listening() {
         netstat -an 2>/dev/null | grep -qE "[:.]${port}[[:space:]].*LISTEN"
     elif command -v python3 >/dev/null 2>&1; then
         python3 -c "import socket; s = socket.socket(); s.settimeout(0.5); res = s.connect_ex(('127.0.0.1', $port)); s.close(); exit(0 if res == 0 else 1)" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+# Read Docker's per-container memory percentage (not host-wide RAM usage).
+live_gateway_memory_pct() {
+    local pct
+    pct=$(docker stats --no-stream --format '{{.MemPerc}}' ib-gateway-live 2>/dev/null | head -n 1 | tr -d '%')
+    if [[ "$pct" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        printf '%s\n' "$pct"
     else
         return 1
     fi
@@ -187,7 +207,9 @@ fi
 
 if [ "$should_check_live" -eq 1 ]; then
     if ! is_live_trading_window; then
-        rm -f "$STATE_DIR/ib-gateway-live" "$STATE_DIR/ib-gateway-live-port" 2>/dev/null || true
+        rm -f "$STATE_DIR/ib-gateway-live" "$STATE_DIR/ib-gateway-live-port" \
+            "$STATE_DIR/ib-gateway-live-memory-warning" \
+            "$STATE_DIR/ib-gateway-live-memory-critical" 2>/dev/null || true
         log "outside live trading window (Mon-Fri 09:00-17:00 ET); skipping live gateway checks"
     else
         gw_live_ok=1
@@ -202,6 +224,24 @@ if [ "$should_check_live" -eq 1 ]; then
             report "$port_live_ok" ib-gateway-live-port critical \
                 "IB Gateway Live API port ${IB_LIVE_PORT} is not listening" \
                 "Nothing is listening on tcp/${IB_LIVE_PORT}: the live gateway is up but not serving the API."
+
+            live_mem_pct=$(live_gateway_memory_pct || true)
+            if [ -z "$live_mem_pct" ]; then
+                log "could not read Docker memory usage for ib-gateway-live"
+            elif awk -v pct="$live_mem_pct" -v threshold="$LIVE_GATEWAY_MEM_CRIT_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
+                report 0 ib-gateway-live-memory-warning high "IB Gateway Live memory is elevated" ""
+                report 1 ib-gateway-live-memory-critical critical \
+                    "IB Gateway Live memory is critical (${live_mem_pct}%)" \
+                    "The live gateway is using ${live_mem_pct}% of its container memory limit (critical threshold ${LIVE_GATEWAY_MEM_CRIT_PCT}%). Investigate cgroup/JVM usage before OOM."
+            elif awk -v pct="$live_mem_pct" -v threshold="$LIVE_GATEWAY_MEM_WARN_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
+                report 1 ib-gateway-live-memory-warning high \
+                    "IB Gateway Live memory is elevated (${live_mem_pct}%)" \
+                    "The live gateway is using ${live_mem_pct}% of its container memory limit (warning threshold ${LIVE_GATEWAY_MEM_WARN_PCT}%)."
+                report 0 ib-gateway-live-memory-critical critical "IB Gateway Live memory is critical" ""
+            else
+                report 0 ib-gateway-live-memory-warning high "IB Gateway Live memory is elevated" ""
+                report 0 ib-gateway-live-memory-critical critical "IB Gateway Live memory is critical" ""
+            fi
         fi
     fi
 fi
