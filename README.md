@@ -8,7 +8,7 @@ Systemd service definitions, market timer configurations, failure alerting units
 
 This repository manages the OS-level orchestration of trading bots running on the GCP Compute Engine VM:
 - **Fleet Supervision**: `trading-bot-manager.service` runs the bot manager daemon (source maintained in `tradingbot-bots/services/bot_manager.py`) as unprivileged user `i030983`, supervising child bot processes for all enabled symbols in `bots.json`.
-- **Dual Interactive Brokers Gateways**: Enables simultaneous paper and live multi-bot trading via two isolated Docker containers (`ib-gateway` on port 4002, `ib-gateway-live` on port 4001) governed by strict 512 MB memory/swap caps and `JAVA_HEAP_SIZE=384` JVM limits to protect the 4 GB VM from OOM/swap saturation.
+- **Dual Interactive Brokers Gateways**: Enables simultaneous paper and live multi-bot trading via two isolated Docker containers (`ib-gateway` on port 4002, `ib-gateway-live` on port 4001). Paper and Live are each capped at 768 MiB after the VM is resized to at least 4 GiB. JVM heaps are sized separately (`384` MiB Paper, `192` MiB Live) to leave native-memory headroom.
 - **Market Schedule Timers**: Systemd timers automatically start bot processes prior to market open (8:51 AM ET) and execute graceful shutdown procedures after market close (4:39 PM ET).
 - **Graceful Shutdown (`stop_bots.sh`)**: Sends orderly SIGTERM signals, providing bots a 25-second window to persist open bucket states and flush logs before hard termination.
 - **Bot Control API Unit (`bot-control-api.service`)**: Runs the authenticated REST command server (`:8080`) enabling remote actions from the Cloud Run Dashboard. Configured with dedicated `WorkingDirectory`, `PYTHONPATH`, and drop-in `override.conf` for `BOT_CONTROL_API_KEY`.
@@ -17,7 +17,7 @@ This repository manages the OS-level orchestration of trading bots running on th
 - **Sentinel Audit Unit (`sentinel-audit.service` / `.timer`)**: Triggers the dashboard's token-guarded In-Flight Thesis Sentinel audit at 08:30 AM ET Mon-Fri (bots#214). The sentinel is a **risk monitor for open positions**, not a trade generator: it re-scores holdings against their entry thesis and lets bots tighten stops, block new premium, or raise a human advisory before the open. The token lives in a root-provisioned `/home/i030983/.sentinel_audit` file (`root:root`, `chmod 600`), never in Git. The file is a systemd `EnvironmentFile`, so its single line must be `SENTINEL_AUDIT_TOKEN=<token>` — a bare token is not read and the audit returns 401.
 - **24/7 Notification Watchdog (`notification-service.service`)**: Standalone watchdog monitoring Firestore for hung bots, daily loss thresholds, and option assignment risks.
 - **Automated Failure Alerting (`service-failure-notifier@.service`)**: Systemd failure hook that alerts operators immediately via email whenever any monitored service, timer, or cron job fails (#25).
-- **Operational Watchdog (`ops-watchdog.service` / `.timer`)**: Runs `scripts/ops-watchdog.sh` every 15 minutes to catch the *silent* failure modes a VM audit surfaced (#310): stale lock files (#98), missed scheduled runs, swap saturation, gateway container crashes, data/config ownership drift (#297), and filesystem-hygiene drift. Alerts flow through the same `notify_alert.py` pipeline, and a compact health snapshot is published to Firestore (`system_health/current`) for the daily digest.
+- **Operational Watchdog (`ops-watchdog.service` / `.timer`)**: Runs `scripts/ops-watchdog.sh` every 15 minutes to catch the *silent* failure modes a VM audit surfaced (#310): stale lock files (#98), missed scheduled runs, swap saturation, gateway container crashes, data/config ownership drift (#297), and filesystem-hygiene drift. The five-minute health check also alerts when either gateway exceeds 80%/90% of its container memory limit. Alerts flow through the same `notify_alert.py` pipeline, and a compact health snapshot is published to Firestore (`system_health/current`) for the daily digest.
 - **Operational Health & Backup Scripts**: Automated VM diagnostics (`scripts/health-check.sh`) with auto-detecting dual-gateway checks, and verified database backup creation with integrity self-testing (`scripts/backup-trading-data.sh`).
 
 ---
@@ -69,11 +69,11 @@ To allow bots to run concurrently in paper mode and live mode, the VM hosts two 
 
 | Container | Mode | API Port | Socat Port | VNC Port | Secrets File | Memory Limit | JVM Heap |
 |---|---|---|---|---|---|---|---|
-| `ib-gateway` | Paper | `127.0.0.1:4002` | `127.0.0.1:4004` | `127.0.0.1:5900` | `/home/i030983/.ibgateway.env` | `512m` (`swap: 512m`) | `JAVA_HEAP_SIZE=384` |
-| `ib-gateway-live` | Live | `127.0.0.1:4001` | `127.0.0.1:4003` | `127.0.0.1:5901` | `/home/i030983/.ibgateway-live.env` | `512m` (`swap: 512m`) | `JAVA_HEAP_SIZE=384` |
+| `ib-gateway` | Paper | `127.0.0.1:4002` | `127.0.0.1:4004` | `127.0.0.1:5900` | `/home/i030983/.ibgateway.env` | `768m` (`swap: 768m`) | `JAVA_HEAP_SIZE=384` |
+| `ib-gateway-live` | Live | `127.0.0.1:4001` | `127.0.0.1:4003` | `127.0.0.1:5901` | `/home/i030983/.ibgateway-live.env` | `768m` (`swap: 768m`) | `JAVA_HEAP_SIZE=192` |
 
 > [!IMPORTANT]
-> **Strict Memory Governance**: The `gnzsnz/ib-gateway` image defaults to a 768 MB JVM heap if unconfigured. To prevent host OOM on the 4 GB VM, containers are strictly constrained with `--memory=512m --memory-swap=512m` and `JAVA_HEAP_SIZE=384`. Combined gateway footprint is capped at ~850 MB, reserving >3 GB for bot processes.
+> **Strict Memory Governance**: The `gnzsnz/ib-gateway` image defaults to a 768 MB JVM heap if unconfigured. Keep the host at 4 GiB or larger before applying the Live cap: Paper is `768m` with a `384` MiB heap; Live is `768m` with a `192` MiB heap, leaving room for native JVM growth. Combined gateway footprint is capped at 1.5 GiB. The five-minute health check alerts on either gateway at 80% (high) and 90% (critical) of its container limit.
 
 ### Gateway Management CLI (`manage-gateways.sh`)
 
@@ -89,12 +89,46 @@ Manage gateway containers safely via the unified script:
 # Step 1: Cap existing Paper Gateway (Controlled recreation outside RTH)
 ./scripts/manage-gateways.sh cap-paper
 
-# Step 2: Provision and start Live Gateway
+# Step 2: Provision and start Live Gateway (reuses the existing container when
+# present so the IBC reauthentication state is preserved)
 ./scripts/manage-gateways.sh start-live
 
-# Stop Live Gateway
+# Apply changed container settings (recreates the container; forces a full
+# login + IB Key approval on the next start)
+./scripts/manage-gateways.sh recreate-live
+
+# Stop Live Gateway (container is kept, not removed)
 ./scripts/manage-gateways.sh stop-live
 ```
+
+### Live Gateway 2FA & restart schedule (#83)
+
+IBKR still requires a human IB Key approval for the weekly full reauthentication;
+the settings below do **not** bypass 2FA. They only make restarts predictable and
+avoid an unnecessary prompt every morning:
+
+| Setting | Value | Effect |
+|---|---|---|
+| `TIME_ZONE` / `TZ` | `America/New_York` | IBC reads restart times in ET |
+| `AUTO_RESTART_TIME` | `5:05 PM` | Daily Gateway restart after the 16:39 ET fleet shutdown; no 2FA |
+| `TWS_COLD_RESTART` | `08:00` | Sunday cold restart (after IBKR's 01:00 ET minimum); requires IB Key approval |
+| `TWOFA_TIMEOUT_ACTION` | `restart` | A timed-out 2FA prompt retries instead of exiting |
+| `RELOGIN_AFTER_TWOFA_TIMEOUT` | `yes` | IBC re-initiates login after a timeout |
+
+`ib-gateway-live-start.timer` starts the Live Gateway at 08:35 ET on weekdays
+before the 08:51 ET fleet start. It is idempotent and only starts the gateway in
+the 08:00–09:30 ET pre-open window, so a missed run replayed on a later boot
+does not trigger an overnight IB Key prompt. `trading-bot-manager.service` also
+gates its start on `:4001`; if the quote feed is missing, the manager fails and
+pages instead of letting every paper bot crash-loop.
+
+Because a recreated container always forces a full login, `start-live` and
+`stop-live` reuse the existing container. Only `recreate-live` (or a changed
+`docker run` configuration) discards the IBC reauthentication state.
+
+**Weekly operator step:** approve the IB Key prompt for the Sunday 08:00 ET cold
+restart. If it is not approved, the gateway retries and health-check alerts on
+`:4001` from 08:30 ET Monday; the fleet will not start until the feed is back.
 
 ### Mandatory Live Smoke Test Gate (`smoke-test-live-gateway.py`)
 

@@ -17,9 +17,8 @@
 # * This script always exits 0. It is a *reporter*, not a systemd unit: a
 #   non-zero exit would make cron report a "failure" for a perfectly faithful
 #   observation, and health-check.log would drown in noise. Faults are reported
-#   with their own severity, and repeated runs are throttled to one email per
-#   fault per day by notify_alert.py (via --min-interval, once per local day per
-#   dedup key).
+#   with their own severity, and repeated runs within an incident are throttled
+#   by notify_alert.py. A recovered fault gets a new incident key if it recurs.
 # * A successful check that previously failed emits a one-off RECOVERED notice,
 #   tracked with a marker file per check under logs/health-state/.
 # * Checks are independent, so one broken dependency cannot mask the rest. The
@@ -48,6 +47,8 @@ IB_PAPER_PORT="${IB_PAPER_PORT:-$IB_PORT}"
 IB_LIVE_PORT="${IB_LIVE_PORT:-4001}"
 CHECK_LIVE_GATEWAY="${CHECK_LIVE_GATEWAY:-auto}"
 LIVE_GATEWAY_MARKET_HOURS_ONLY="${LIVE_GATEWAY_MARKET_HOURS_ONLY:-1}"
+GATEWAY_MEM_WARN_PCT="${GATEWAY_MEM_WARN_PCT:-80}"
+GATEWAY_MEM_CRIT_PCT="${GATEWAY_MEM_CRIT_PCT:-90}"
 DISK_THRESHOLD_PCT="${DISK_THRESHOLD_PCT:-80}"
 MEM_AVAIL_FLOOR_PCT="${MEM_AVAIL_FLOOR_PCT:-10}"
 REPEAT_INTERVAL_SECONDS="${REPEAT_INTERVAL_SECONDS:-86400}"
@@ -87,10 +88,11 @@ email_alert() {
 
 # report <ok 0|1> <key> <priority> <title> <message>
 # ok=0 clears the fault (announcing recovery if it was standing); ok=1 records the
-# fault onset locally and re-arms the throttled email on every run.
+# fault onset locally and uses a stable, incident-specific email dedup key.
 report() {
     local ok="$1" key="$2" priority="$3" title="$4" message="$5"
     local marker="$STATE_DIR/$key"
+    local incident_id
 
     if [ "$ok" -eq 0 ]; then
         if [ -f "$marker" ]; then
@@ -105,10 +107,17 @@ report() {
 
     ALERTS=$((ALERTS + 1))
     if [ ! -f "$marker" ]; then
-        : > "$marker"
+        incident_id="$(date +%s)-$$"
+        printf '%s\n' "$incident_id" > "$marker"
         echo "[$(now)] FAIL [$priority] $title :: $message" | tee -a "$ALERT_FILE"
+    else
+        incident_id=$(cat "$marker" 2>/dev/null || true)
+        if [ -z "$incident_id" ]; then
+            incident_id="$(date +%s)-$$"
+            printf '%s\n' "$incident_id" > "$marker"
+        fi
     fi
-    email_alert "$priority" "vm-health:$key" "$title" "$message"
+    email_alert "$priority" "vm-health:$key:$incident_id" "$title" "$message"
 }
 
 # Check if a TCP port is listening locally (portable across Linux ss and macOS/BSD lsof/netstat)
@@ -127,6 +136,18 @@ is_port_listening() {
     fi
 }
 
+# Read Docker's per-container memory percentage (not host-wide RAM usage).
+container_memory_pct() {
+    local container="$1"
+    local pct
+    pct=$(docker stats --no-stream --format '{{.MemPerc}}' "$container" 2>/dev/null | head -n 1 | tr -d '%')
+    if [[ "$pct" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        printf '%s\n' "$pct"
+    else
+        return 1
+    fi
+}
+
 # Check if current time is within US regular live trading window (Mon-Fri 09:00 - 17:00 ET).
 # Off-hours gateway shutdowns (e.g. IBKR nightly reset ~00:00-01:00 UTC) are expected.
 is_live_trading_window() {
@@ -136,8 +157,10 @@ is_live_trading_window() {
     local dow hour_min
     dow=$(TZ="America/New_York" date +%u 2>/dev/null || date +%u)
     hour_min=$(TZ="America/New_York" date +%H%M 2>/dev/null || date +%H%M)
-    # Monday(1) through Friday(5), 09:00 through 17:00 ET
-    if (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 900 && 10#$hour_min <= 1700 )); then
+    # Monday(1) through Friday(5), 08:30 through 17:00 ET. The window opens
+    # before the 08:35 ET Live Gateway starter and the 08:51 ET fleet start so
+    # a missing :4001 quote feed alerts at ~08:40, not an hour into the session.
+    if (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 830 && 10#$hour_min <= 1700 )); then
         return 0
     fi
     return 1
@@ -174,6 +197,24 @@ report "$port_ok" ib-gateway-port critical \
     "IB Gateway API port ${IB_PAPER_PORT} (Paper) is not listening" \
     "Nothing is listening on tcp/${IB_PAPER_PORT}: the paper container is up but not serving the API. Bots will fail to connect."
 
+paper_mem_pct=$(container_memory_pct ib-gateway || true)
+if [ -z "$paper_mem_pct" ]; then
+    log "could not read Docker memory usage for ib-gateway"
+elif awk -v pct="$paper_mem_pct" -v threshold="$GATEWAY_MEM_CRIT_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
+    report 0 ib-gateway-paper-memory-warning high "IB Gateway Paper memory is elevated" ""
+    report 1 ib-gateway-paper-memory-critical critical \
+        "IB Gateway Paper memory is critical (${paper_mem_pct}%)" \
+        "The paper gateway is using ${paper_mem_pct}% of its container memory limit (critical threshold ${GATEWAY_MEM_CRIT_PCT}%). Investigate cgroup/JVM usage before OOM."
+elif awk -v pct="$paper_mem_pct" -v threshold="$GATEWAY_MEM_WARN_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
+    report 1 ib-gateway-paper-memory-warning high \
+        "IB Gateway Paper memory is elevated (${paper_mem_pct}%)" \
+        "The paper gateway is using ${paper_mem_pct}% of its container memory limit (warning threshold ${GATEWAY_MEM_WARN_PCT}%)."
+    report 0 ib-gateway-paper-memory-critical critical "IB Gateway Paper memory is critical" ""
+else
+    report 0 ib-gateway-paper-memory-warning high "IB Gateway Paper memory is elevated" ""
+    report 0 ib-gateway-paper-memory-critical critical "IB Gateway Paper memory is critical" ""
+fi
+
 # 3b. IB Gateway Live container & port (Dual Gateway Mode) --------------------
 should_check_live=0
 if [ "$CHECK_LIVE_GATEWAY" = "1" ]; then
@@ -187,8 +228,10 @@ fi
 
 if [ "$should_check_live" -eq 1 ]; then
     if ! is_live_trading_window; then
-        rm -f "$STATE_DIR/ib-gateway-live" "$STATE_DIR/ib-gateway-live-port" 2>/dev/null || true
-        log "outside live trading window (Mon-Fri 09:00-17:00 ET); skipping live gateway checks"
+        rm -f "$STATE_DIR/ib-gateway-live" "$STATE_DIR/ib-gateway-live-port" \
+            "$STATE_DIR/ib-gateway-live-memory-warning" \
+            "$STATE_DIR/ib-gateway-live-memory-critical" 2>/dev/null || true
+        log "outside live trading window (Mon-Fri 08:30-17:00 ET); skipping live gateway checks"
     else
         gw_live_ok=1
         docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "ib-gateway-live" && gw_live_ok=0
@@ -202,6 +245,24 @@ if [ "$should_check_live" -eq 1 ]; then
             report "$port_live_ok" ib-gateway-live-port critical \
                 "IB Gateway Live API port ${IB_LIVE_PORT} is not listening" \
                 "Nothing is listening on tcp/${IB_LIVE_PORT}: the live gateway is up but not serving the API."
+
+            live_mem_pct=$(container_memory_pct ib-gateway-live || true)
+            if [ -z "$live_mem_pct" ]; then
+                log "could not read Docker memory usage for ib-gateway-live"
+            elif awk -v pct="$live_mem_pct" -v threshold="$GATEWAY_MEM_CRIT_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
+                report 0 ib-gateway-live-memory-warning high "IB Gateway Live memory is elevated" ""
+                report 1 ib-gateway-live-memory-critical critical \
+                    "IB Gateway Live memory is critical (${live_mem_pct}%)" \
+                    "The live gateway is using ${live_mem_pct}% of its container memory limit (critical threshold ${GATEWAY_MEM_CRIT_PCT}%). Investigate cgroup/JVM usage before OOM."
+            elif awk -v pct="$live_mem_pct" -v threshold="$GATEWAY_MEM_WARN_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
+                report 1 ib-gateway-live-memory-warning high \
+                    "IB Gateway Live memory is elevated (${live_mem_pct}%)" \
+                    "The live gateway is using ${live_mem_pct}% of its container memory limit (warning threshold ${GATEWAY_MEM_WARN_PCT}%)."
+                report 0 ib-gateway-live-memory-critical critical "IB Gateway Live memory is critical" ""
+            else
+                report 0 ib-gateway-live-memory-warning high "IB Gateway Live memory is elevated" ""
+                report 0 ib-gateway-live-memory-critical critical "IB Gateway Live memory is critical" ""
+            fi
         fi
     fi
 fi

@@ -1,0 +1,28 @@
+[Unit]
+Description=Start the Live IB Gateway before the paper fleet (#83)
+Documentation=file:///home/i030983/scripts/manage-gateways.sh
+After=docker.service network-online.target
+Wants=network-online.target
+
+# A failed start means the quote feed is unavailable; page the operator instead
+# of letting the paper fleet crash-loop against a dead :4001 (issue #83).
+OnFailure=service-failure-notifier@%n.service
+
+[Service]
+Type=oneshot
+User=i030983
+Group=i030983
+Environment="TZ=America/New_York"
+Environment="IB_LIVE_PORT=4001"
+Environment="LIVE_GATEWAY_READY_TIMEOUT=240"
+ExecStart=/home/i030983/scripts/start-live-gateway.sh
+# Must exceed the wrapper's ready timeout plus the container start.
+TimeoutStartSec=420
+RemainAfterExit=no
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ib-gateway-live-start
+
+[Install]
+WantedBy=multi-user.target

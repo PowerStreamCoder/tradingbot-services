@@ -1,38 +1,52 @@
 # Docker Compose configuration for Dual Interactive Brokers Gateways (Phase 1)
 # Ref: SIMULTANEOUS_PAPER_LIVE_TRADING_DESIGN.md §2.1, §2.2
-# Host memory limit: 512 MB per container (JAVA_HEAP_SIZE=384 MB JVM heap) to protect 4 GB VM.
+# Memory limits: Paper 768 MiB; Live 768 MiB. The Live limit requires a host with
+# at least 4 GiB RAM. Keep each JVM heap below its cap for native-memory headroom.
 
 services:
   ib-gateway-paper:
     image: ghcr.io/gnzsnz/ib-gateway:stable
     container_name: ib-gateway
     restart: unless-stopped
-    mem_limit: 512m
-    memswap_limit: 512m
+    mem_limit: 768m
+    memswap_limit: 768m
     env_file:
       - /home/i030983/.ibgateway.env
     environment:
       - TRADING_MODE=paper
       - TWS_PORT=4002
       - JAVA_HEAP_SIZE=384
+      # The paper env file still carries the pre-10.26 IBC_* variable names;
+      # current images only honour TWS_ACCEPT_INCOMING (default: manual, which
+      # leaves bot connections waiting on a dialog).
+      - TWS_ACCEPT_INCOMING=accept
     ports:
-      - "127.0.0.1:4002:4002"
+      - "127.0.0.1:4002:4004"
       - "127.0.0.1:4004:4004"
       - "127.0.0.1:5900:5900"
 
   ib-gateway-live:
     image: ghcr.io/gnzsnz/ib-gateway:stable
     container_name: ib-gateway-live
-    restart: unless-stopped
-    mem_limit: 512m
-    memswap_limit: 512m
+    restart: "no"
+    mem_limit: 768m
+    memswap_limit: 768m
     env_file:
       - /home/i030983/.ibgateway-live.env
     environment:
       - TRADING_MODE=live
       - TWS_PORT=4001
-      - JAVA_HEAP_SIZE=384
+      - JAVA_HEAP_SIZE=192
+      - TWS_ACCEPT_INCOMING=accept
+      # IBC reauthentication schedule (#83). A daily auto-restart does not need
+      # 2FA; the Sunday cold restart does and must be approved via IB Key.
+      - TIME_ZONE=America/New_York
+      - TZ=America/New_York
+      - AUTO_RESTART_TIME=5:05 PM
+      - TWS_COLD_RESTART=08:00
+      - TWOFA_TIMEOUT_ACTION=restart
+      - RELOGIN_AFTER_TWOFA_TIMEOUT=yes
     ports:
-      - "127.0.0.1:4001:4001"
+      - "127.0.0.1:4001:4003"
       - "127.0.0.1:4003:4003"
-      - "127.0.0.1:5901:5901"
+      - "127.0.0.1:5901:5900"

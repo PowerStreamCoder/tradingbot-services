@@ -1,0 +1,20 @@
+[Unit]
+Description=Start the Live IB Gateway before the paper fleet at 08:35 ET (#83)
+Documentation=file:///home/i030983/scripts/manage-gateways.sh
+
+[Timer]
+# 08:35 ET leaves 16 minutes for login/IB Key approval before the 08:51 ET
+# trading-bot-manager-start.timer fires. The starter is idempotent, so it does
+# nothing when the gateway is already serving :4001.
+OnCalendar=Mon-Fri 08:35:00 America/New_York
+
+# If the VM was off at 08:35, run on the next boot so a late reboot still gets
+# the quote feed up before the fleet starts. The script itself refuses to start
+# the Gateway outside the pre-open window, which prevents an overnight replay
+# from triggering an unnecessary 2FA prompt.
+Persistent=true
+
+Unit=ib-gateway-live-start.service
+
+[Install]
+WantedBy=timers.target

@@ -35,15 +35,44 @@ class TestGatewayConfiguration(unittest.TestCase):
         for svc_name in ["ib-gateway-paper", "ib-gateway-live"]:
             svc = services[svc_name]
             # Verify memory and swap limits
-            self.assertEqual(svc.get("mem_limit"), "512m")
-            self.assertEqual(svc.get("memswap_limit"), "512m")
+            expected_limit = "768m"
+            self.assertEqual(svc.get("mem_limit"), expected_limit)
+            self.assertEqual(svc.get("memswap_limit"), expected_limit)
 
-            # Verify JVM heap ceiling via JAVA_HEAP_SIZE (numeric MB, Blocker 1 fix)
+            # Keep each JVM heap below its container cap; Live needs more native
+            # memory headroom because its market-data clients share the gateway.
             env = svc.get("environment", [])
-            self.assertIn(
-                "JAVA_HEAP_SIZE=384", env,
-                f"Service '{svc_name}' must configure JAVA_HEAP_SIZE=384 for gnzsnz/ib-gateway"
+            expected_heap = (
+                "JAVA_HEAP_SIZE=384"
+                if svc_name == "ib-gateway-paper"
+                else "JAVA_HEAP_SIZE=192"
             )
+            self.assertIn(
+                expected_heap, env,
+                f"Service '{svc_name}' must configure {expected_heap} for gnzsnz/ib-gateway"
+            )
+            self.assertIn(
+                "TWS_ACCEPT_INCOMING=accept", env,
+                f"Service '{svc_name}' must auto-accept loopback API clients"
+            )
+
+            if svc_name == "ib-gateway-live":
+                self.assertEqual(svc.get("restart"), "no")
+                self.assertIn("127.0.0.1:4001:4003", svc.get("ports", []))
+                # #83: predictable 2FA/restart behaviour without bypassing IBKR.
+                for setting in (
+                    "TIME_ZONE=America/New_York",
+                    "TZ=America/New_York",
+                    "AUTO_RESTART_TIME=5:05 PM",
+                    "TWS_COLD_RESTART=08:00",
+                    "TWOFA_TIMEOUT_ACTION=restart",
+                    "RELOGIN_AFTER_TWOFA_TIMEOUT=yes",
+                ):
+                    self.assertIn(setting, env, f"Live Gateway must set {setting}")
+            else:
+                # The gateway API listens on container loopback; the image's
+                # socat bridge is 4004, so host 4002 must target it.
+                self.assertIn("127.0.0.1:4002:4004", svc.get("ports", []))
 
             # Verify loopback-only port bindings
             ports = svc.get("ports", [])
@@ -75,6 +104,151 @@ class TestGatewayConfiguration(unittest.TestCase):
         """Verify health-check.sh passes bash syntax check."""
         res = subprocess.run(["bash", "-n", self.health_script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"Syntax error in health-check.sh: {res.stderr}")
+
+    def test_gateway_launcher_requires_four_gib_host_for_live_limit(self):
+        """The 768 MiB live limit must not be launched below the host-memory guard."""
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        self.assertIn('LIVE_MEM_LIMIT="768m"', content)
+        self.assertIn('MIN_LIVE_HOST_MEM_MB="3800"', content)
+        self.assertIn('--memory="${LIVE_MEM_LIMIT}"', content)
+        self.assertIn("Refusing to start the ${LIVE_MEM_LIMIT} Live Gateway", content)
+
+    def test_live_gateway_start_preserves_reauth_state(self):
+        """start-live must reuse the container; only recreate-live removes it.
+
+        Removing the container discards the IBC reauthentication state, which
+        forces a full login + IB Key prompt on every start (#83).
+        """
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        start_body = content.split("start_live() {", 1)[1].split("\n}\n", 1)[0]
+        recreate_body = content.split("recreate_live() {", 1)[1].split("\n}\n", 1)[0]
+
+        self.assertIn("docker start ib-gateway-live", start_body)
+        self.assertNotIn("docker rm", start_body)
+        self.assertIn("docker rm -f ib-gateway-live", recreate_body)
+
+        for setting in (
+            "AUTO_RESTART_TIME",
+            "TWS_COLD_RESTART",
+            "TIME_ZONE",
+            "TWOFA_TIMEOUT_ACTION=restart",
+            "RELOGIN_AFTER_TWOFA_TIMEOUT=yes",
+        ):
+            self.assertIn(setting, content)
+
+    def test_live_gateway_stop_keeps_container(self):
+        """stop-live must stop without removing so reauth state survives."""
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        stop_body = content.split("stop_live() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("docker stop ib-gateway-live", stop_body)
+        self.assertNotIn("docker rm", stop_body)
+
+    def test_live_gateway_preopen_timer_and_fleet_gate(self):
+        """The gateway starts before the fleet and the fleet is gated on :4001."""
+        timer = open(os.path.join(self.repo_root, "ib-gateway-live-start.timer")).read()
+        service = open(os.path.join(self.repo_root, "ib-gateway-live-start.service")).read()
+        manager = open(os.path.join(self.repo_root, "trading-bot-manager.service")).read()
+
+        self.assertIn("OnCalendar=Mon-Fri 08:35:00 America/New_York", timer)
+        self.assertIn("Persistent=true", timer)
+        self.assertIn("Unit=ib-gateway-live-start.service", timer)
+        self.assertIn("ExecStart=/home/i030983/scripts/start-live-gateway.sh", service)
+        self.assertIn("OnFailure=service-failure-notifier@%n.service", service)
+        self.assertIn(
+            "ExecStartPre=/home/i030983/scripts/wait-for-live-gateway.sh", manager
+        )
+        self.assertIn("TimeoutStartSec=420", manager)
+
+    def test_preopen_starter_is_idempotent_and_window_guarded(self):
+        """A missed timer replayed overnight must not trigger an IB Key prompt."""
+        starter = os.path.join(self.repo_root, "scripts", "start-live-gateway.sh")
+        gate = os.path.join(self.repo_root, "scripts", "wait-for-live-gateway.sh")
+        for script in (starter, gate):
+            res = subprocess.run(["bash", "-n", script], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Syntax error in {script}: {res.stderr}")
+
+        with open(starter, "r") as f:
+            content = f.read()
+        self.assertIn("already listening; nothing to do", content)
+        self.assertIn("10#$hour_min >= 800 && 10#$hour_min <= 930", content)
+        self.assertIn("LIVE_GATEWAY_START_FORCE", content)
+
+        with open(gate, "r") as f:
+            gate_content = f.read()
+        self.assertIn("Paper bots would crash-loop", gate_content)
+        self.assertIn("exit 1", gate_content)
+
+    def test_health_check_live_window_opens_before_fleet_start(self):
+        """A dead :4001 must alert before 08:51 ET, not at 09:00 ET."""
+        with open(self.health_script, "r") as f:
+            content = f.read()
+        self.assertIn("10#$hour_min >= 830 && 10#$hour_min <= 1700", content)
+        self.assertIn("08:30-17:00 ET", content)
+
+    def test_health_check_parses_docker_memory_percent(self):
+        """Gateway memory monitoring reads container memory, not host RAM."""
+        with open(self.health_script, "r") as f:
+            content = f.read()
+        start = content.index("container_memory_pct() {")
+        end = content.index("\n}", start) + 2
+        function = content[start:end]
+        script = (
+            'docker() { printf "%s\\n" "$MOCK_DOCKER_MEM"; }\n'
+            + function
+            + "\ncontainer_memory_pct ib-gateway-live\n"
+        )
+        env = os.environ.copy()
+        env["MOCK_DOCKER_MEM"] = "81.25%"
+        result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "81.25")
+
+    def test_alert_dedup_key_is_new_after_recovery(self):
+        """A recurrence after recovery must not reuse the previous 24-hour throttle key."""
+        import shlex
+        import tempfile
+
+        for script_path, source_name in (
+            (self.health_script, "vm-health"),
+            (self.watchdog_script, "vm-ops"),
+        ):
+            with self.subTest(source=source_name), tempfile.TemporaryDirectory() as td:
+                with open(script_path, "r") as f:
+                    content = f.read()
+                start = content.index("report() {")
+                end = content.index("\n}", start) + 2
+                report_function = content[start:end]
+                state_dir = os.path.join(td, "health-state")
+                os.makedirs(state_dir)
+                calls_file = os.path.join(td, "notify-calls.txt")
+                script = f"""
+                set -u
+                STATE_DIR={shlex.quote(state_dir)}
+                ALERT_FILE={shlex.quote(os.path.join(td, "health-alerts.log"))}
+                NOTIFY_CALLS={shlex.quote(calls_file)}
+                ALERTS=0
+                TEST_EPOCH=100
+                now() {{ printf 'test-time\\n'; }}
+                date() {{ printf '%s\\n' "$TEST_EPOCH"; }}
+                email_alert() {{ printf '%s\\n' "$2" >> "$NOTIFY_CALLS"; }}
+                {report_function}
+                report 1 gateway critical "Gateway down" "test"
+                report 1 gateway critical "Gateway down" "test"
+                report 0 gateway critical "Gateway down" ""
+                TEST_EPOCH=101
+                report 1 gateway critical "Gateway down" "test"
+                """
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with open(calls_file, "r") as f:
+                    calls = [line.strip() for line in f]
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(calls[0], calls[1], "repeats in one incident should share a throttle key")
+                self.assertIn(f"{source_name}:recovered:gateway", calls[2])
+                self.assertNotEqual(calls[0], calls[3], "a new incident must get a fresh throttle key")
 
     def test_ops_watchdog_bash_syntax(self):
         """Verify ops-watchdog.sh passes bash syntax check."""
@@ -169,12 +343,12 @@ fi
                 MOCK_DOW=7 MOCK_HM=1200 is_live_trading_window && exit 3 # Sunday
 
                 # 3. Off-hours weekdays -> out of window
-                MOCK_DOW=4 MOCK_HM=0859 is_live_trading_window && exit 4 # 08:59 ET
+                MOCK_DOW=4 MOCK_HM=0829 is_live_trading_window && exit 4 # 08:29 ET
                 MOCK_DOW=4 MOCK_HM=1701 is_live_trading_window && exit 5 # 17:01 ET
                 MOCK_DOW=4 MOCK_HM=2000 is_live_trading_window && exit 6 # 20:00 ET (01:00 UTC overnight)
 
                 # 4. In-window weekdays -> in window (exit code 0 from function)
-                MOCK_DOW=1 MOCK_HM=0900 is_live_trading_window || exit 7 # Mon 09:00 ET
+                MOCK_DOW=1 MOCK_HM=0830 is_live_trading_window || exit 7 # Mon 08:30 ET
                 MOCK_DOW=3 MOCK_HM=1430 is_live_trading_window || exit 8 # Wed 14:30 ET
                 MOCK_DOW=5 MOCK_HM=1700 is_live_trading_window || exit 9 # Fri 17:00 ET
 

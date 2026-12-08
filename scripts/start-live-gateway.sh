@@ -1,0 +1,72 @@
+#!/bin/bash
+#
+# Pre-open starter for the Live Gateway (issue #83).
+#
+# The live gateway must be serving :4001 before the paper fleet starts at 08:51
+# ET, because the paper bots pull market data from that port. This wrapper is
+# idempotent: if :4001 is already listening it exits immediately, otherwise it
+# calls manage-gateways.sh start-live and fails loudly if the gateway does not
+# become ready (for example because IB Key 2FA was not approved).
+#
+# It never removes the existing container, so the IBC reauthentication state is
+# preserved across restarts and 2FA is not requested every morning.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MANAGE_GATEWAYS="$SCRIPT_DIR/manage-gateways.sh"
+PORT="${IB_LIVE_PORT:-4001}"
+READY_TIMEOUT="${LIVE_GATEWAY_READY_TIMEOUT:-240}"
+
+port_listening() {
+    local port="$1"
+    if command -v ss >/dev/null 2>&1; then
+        ss -tln 2>/dev/null | grep -qE "[:.]${port}[[:space:]]"
+    elif command -v lsof >/dev/null 2>&1; then
+        lsof -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c "import socket; s = socket.socket(); s.settimeout(0.5); exit(0 if s.connect_ex(('127.0.0.1', $port)) == 0 else 1)" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+if port_listening "$PORT"; then
+    echo "Live gateway port ${PORT} is already listening; nothing to do."
+    exit 0
+fi
+
+# A Persistent=true timer can replay a missed 08:35 run on a later boot. Starting
+# the Gateway at an arbitrary hour would ask for IB Key approval while nobody is
+# available, so automatically start only in the pre-open window. Manual starts
+# (and LIVE_GATEWAY_START_FORCE=1) are not restricted.
+if [ "${LIVE_GATEWAY_START_FORCE:-0}" != "1" ]; then
+    dow=$(TZ="America/New_York" date +%u 2>/dev/null || echo 0)
+    hour_min=$(TZ="America/New_York" date +%H%M 2>/dev/null || echo 0)
+    if ! (( dow >= 1 && dow <= 5 )) || ! (( 10#$hour_min >= 800 && 10#$hour_min <= 930 )); then
+        echo "Outside the weekday 08:00-09:30 ET pre-open window; not starting the Live Gateway."
+        echo "Start it manually with LIVE_GATEWAY_START_FORCE=1 if this is intentional."
+        exit 0
+    fi
+fi
+
+"$MANAGE_GATEWAYS" start-live
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "❌ Live gateway start failed (exit ${rc}). Check 'docker logs ib-gateway-live'."
+    exit "$rc"
+fi
+
+waited=0
+while [ "$waited" -lt "$READY_TIMEOUT" ]; do
+    if port_listening "$PORT"; then
+        echo "✅ Live gateway port ${PORT} is ready."
+        exit 0
+    fi
+    sleep 5
+    waited=$((waited + 5))
+done
+
+echo "❌ Live gateway port ${PORT} still not listening after ${READY_TIMEOUT}s."
+echo "   It may be waiting for IB Key approval. Paper bots must not start."
+exit 1

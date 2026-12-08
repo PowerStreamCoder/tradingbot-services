@@ -22,9 +22,9 @@
 #      backup snapshots, and stray *.out redirection files.
 #
 # It reuses health-check.sh's contract exactly: ALWAYS exits 0 (it is a reporter,
-# not a unit whose failure means anything), one email per critical/high fault per
-# day via notify_alert.py --min-interval (once per local day per dedup key),
-# onset/recovery tracked with marker files under logs/health-state/, and
+# not a unit whose failure means anything). Critical/high alerts are throttled
+# within each incident; a recurrence after recovery gets a new alert key.
+# Onset/recovery is tracked with marker files under logs/health-state/, and
 # HEALTH_CHECK_DRY_RUN-style dry run. Medium/low faults are recorded as
 # *.issue.json files under logs/health-state/ instead of emailing individually,
 # and published to Firestore (system_health/current) so notification-service
@@ -125,8 +125,10 @@ is_live_trading_window() {
     local dow hour_min
     dow=$(TZ="America/New_York" date +%u 2>/dev/null || date +%u)
     hour_min=$(TZ="America/New_York" date +%H%M 2>/dev/null || date +%H%M)
-    # Monday(1) through Friday(5), 09:00 through 17:00 ET
-    if (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 900 && 10#$hour_min <= 1700 )); then
+    # Monday(1) through Friday(5), 08:30 through 17:00 ET. The window opens
+    # before the 08:35 ET Live Gateway starter so a missing gateway alerts
+    # before the 08:51 ET fleet start (#83).
+    if (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 830 && 10#$hour_min <= 1700 )); then
         return 0
     fi
     return 1
@@ -186,9 +188,9 @@ PY
 
 # report <ok 0|1> <key> <priority> <title> <message>
 # Mirrors health-check.sh for critical/high faults: ok=0 clears a standing fault
-# (one-off RECOVERED notice); ok=1 records onset locally and re-arms the
-# throttled email. Medium/low faults are persisted as *.issue.json files for the
-# daily verification digest rather than emailed individually.
+# (one-off RECOVERED notice); ok=1 records onset locally and throttles repeats
+# within that incident. A new incident after recovery gets a fresh alert key.
+# Medium/low faults are persisted as *.issue.json files for the daily digest.
 report() {
     local ok="$1" key="$2" priority="$3" title="$4" message="$5"
     local marker="$STATE_DIR/$key"
@@ -207,15 +209,23 @@ report() {
         return 0
     fi
 
+    local incident_id
     if [ ! -f "$marker" ]; then
-        : > "$marker"
+        incident_id="$(date +%s)-$$"
+        printf '%s\n' "$incident_id" > "$marker"
         echo "[$(now)] FAIL [$priority] $title :: $message" | tee -a "$ALERT_FILE"
+    else
+        incident_id=$(cat "$marker" 2>/dev/null || true)
+        if [ -z "$incident_id" ]; then
+            incident_id="$(date +%s)-$$"
+            printf '%s\n' "$incident_id" > "$marker"
+        fi
     fi
     if [ "$priority" = "medium" ] || [ "$priority" = "low" ]; then
         write_issue_file "$issue_file" "$key" "$priority" "$title" "$message" "$(now)"
         return 0
     fi
-    email_alert "$priority" "vm-ops:$key" "$title" "$message"
+    email_alert "$priority" "vm-ops:$key:$incident_id" "$title" "$message"
 }
 
 log "ops watchdog start"

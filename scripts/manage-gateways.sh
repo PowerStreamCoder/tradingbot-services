@@ -3,13 +3,27 @@
 # Operational management tool for Dual Interactive Brokers Gateways (Phase 1).
 #
 # Codifies container execution so gateway management is reproducible, versioned
-# in Git, and enforces strict memory limits (--memory=512m, --memory-swap=512m,
-# JAVA_HEAP_SIZE=384) to protect the 4 GB VM from OOM/swap saturation.
+# in Git, and enforces strict memory limits (Paper 768m; Live 768m).
+# The Live Gateway requires a >=4 GiB host and has a 192 MiB heap to leave room
+# for JVM native memory under its larger cgroup limit.
+#
+# Live Gateway reauthentication (#83):
+#   * The container is only created once. start-live starts the *existing*
+#     container so the IBC/TWS reauthentication state survives (a fresh
+#     container always forces a full login + 2FA).
+#   * stop-live stops the container without removing it for the same reason.
+#   * IBC performs a daily auto-restart (AUTO_RESTART_TIME) without re-auth and
+#     a weekly cold restart (TWS_COLD_RESTART) on Sundays that requires an IB
+#     Key approval. TWOFA_TIMEOUT_ACTION=restart retries a timed-out prompt
+#     instead of exiting. None of this bypasses IBKR 2FA.
+#   * recreate-live is the only path that applies changed container settings;
+#     it necessarily forces a full login on the next start.
 #
 # Usage:
 #   manage-gateways.sh status
 #   manage-gateways.sh cap-paper
 #   manage-gateways.sh start-live
+#   manage-gateways.sh recreate-live
 #   manage-gateways.sh stop-live
 #   manage-gateways.sh verify-ports
 #
@@ -19,8 +33,17 @@ set -uo pipefail
 IMAGE="${IB_GATEWAY_IMAGE:-ghcr.io/gnzsnz/ib-gateway:stable}"
 PAPER_ENV="/home/i030983/.ibgateway.env"
 LIVE_ENV="/home/i030983/.ibgateway-live.env"
-MEM_LIMIT="512m"
+MEM_LIMIT="768m"
+LIVE_MEM_LIMIT="768m"
+MIN_LIVE_HOST_MEM_MB="3800"
 JAVA_HEAP_SIZE="384"
+LIVE_JAVA_HEAP_SIZE="192"
+LIVE_TIME_ZONE="America/New_York"
+# After the 16:39 ET fleet shutdown, while the operator is not needed.
+LIVE_AUTO_RESTART_TIME="5:05 PM"
+# Sundays 08:00 ET (after IBKR's 01:00 ET minimum). Requires IB Key approval.
+LIVE_COLD_RESTART_TIME="08:00"
+LIVE_START_TIMEOUT_SECONDS="${LIVE_START_TIMEOUT_SECONDS:-300}"
 
 # Check if a TCP port is listening locally
 is_port_listening() {
@@ -62,6 +85,43 @@ port_security_status() {
         echo "⚠️ INSECURE: LISTENING ON NON-LOOPBACK INTERFACE!"
     fi
 }
+
+container_exists() {
+    docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "ib-gateway-live"
+}
+
+container_running() {
+    docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "ib-gateway-live"
+}
+
+# Wait for a TCP port to listen. IBC may be waiting for an IB Key approval, so
+# the caller decides how long it is worth waiting.
+wait_for_port() {
+    local port="$1"
+    local timeout_seconds="${2:-60}"
+    local delay="${3:-2}"
+    local waited=0
+    while [ "$waited" -lt "$timeout_seconds" ]; do
+        if is_port_listening "$port"; then
+            return 0
+        fi
+        sleep "$delay"
+        waited=$((waited + delay))
+    done
+    return 1
+}
+
+require_live_host_memory() {
+    local host_mem_mb
+    host_mem_mb=$(free -m 2>/dev/null | awk '/^Mem:/ {print $2}')
+    if ! [[ "$host_mem_mb" =~ ^[0-9]+$ ]] || [ "$host_mem_mb" -lt "$MIN_LIVE_HOST_MEM_MB" ]; then
+        echo "❌ Refusing to start the ${LIVE_MEM_LIMIT} Live Gateway on a host with ${host_mem_mb:-unknown} MiB RAM."
+        echo "Resize the VM to at least 4 GiB before applying the Live Gateway memory limit."
+        return 1
+    fi
+    return 0
+}
+
 
 status() {
     echo "========================================================================"
@@ -108,7 +168,8 @@ cap_paper() {
         -e TRADING_MODE=paper \
         -e TWS_PORT=4002 \
         -e JAVA_HEAP_SIZE="${JAVA_HEAP_SIZE}" \
-        -p 127.0.0.1:4002:4002 \
+        -e TWS_ACCEPT_INCOMING=accept \
+        -p 127.0.0.1:4002:4004 \
         -p 127.0.0.1:4004:4004 \
         -p 127.0.0.1:5900:5900 \
         "$IMAGE"
@@ -127,56 +188,80 @@ cap_paper() {
 
 start_live() {
     echo "========================================================================"
-    echo "Provisioning and starting Live Gateway (ib-gateway-live)..."
+    echo "Starting Live Gateway (ib-gateway-live)..."
     echo "========================================================================"
     if [ ! -f "$LIVE_ENV" ]; then
         echo "❌ Error: Secrets file '$LIVE_ENV' does not exist."
         echo "Please create '$LIVE_ENV' with live IBKR credentials before starting live gateway."
-        exit 1
+        return 1
     fi
 
-    if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "ib-gateway-live"; then
-        echo "Found existing ib-gateway-live container. Removing old instance..."
-        docker stop ib-gateway-live 2>/dev/null || true
-        docker rm ib-gateway-live 2>/dev/null || true
+    require_live_host_memory || return 1
+
+    if container_running; then
+        echo "ib-gateway-live is already running; not recreating it (preserves reauth state)."
+    elif container_exists; then
+        echo "Starting the existing ib-gateway-live container (preserves IBC reauth state)..."
+        docker start ib-gateway-live || return 1
+    else
+        echo "No existing container; creating ib-gateway-live..."
+        docker run -d \
+            --name ib-gateway-live \
+            --restart no \
+            --memory="${LIVE_MEM_LIMIT}" \
+            --memory-swap="${LIVE_MEM_LIMIT}" \
+            --env-file "$LIVE_ENV" \
+            -e TRADING_MODE=live \
+            -e TWS_PORT=4001 \
+            -e JAVA_HEAP_SIZE="${LIVE_JAVA_HEAP_SIZE}" \
+            -e TWS_ACCEPT_INCOMING=accept \
+            -e TIME_ZONE="${LIVE_TIME_ZONE}" \
+            -e TZ="${LIVE_TIME_ZONE}" \
+            -e AUTO_RESTART_TIME="${LIVE_AUTO_RESTART_TIME}" \
+            -e TWS_COLD_RESTART="${LIVE_COLD_RESTART_TIME}" \
+            -e TWOFA_TIMEOUT_ACTION=restart \
+            -e RELOGIN_AFTER_TWOFA_TIMEOUT=yes \
+            -p 127.0.0.1:4001:4003 \
+            -p 127.0.0.1:4003:4003 \
+            -p 127.0.0.1:5901:5900 \
+            "$IMAGE" || return 1
     fi
 
-    echo "Launching ib-gateway-live with --memory=${MEM_LIMIT}, --memory-swap=${MEM_LIMIT}, JAVA_HEAP_SIZE=${JAVA_HEAP_SIZE}..."
-    docker run -d \
-        --name ib-gateway-live \
-        --restart no \
-        --memory="${MEM_LIMIT}" \
-        --memory-swap="${MEM_LIMIT}" \
-        --env-file "$LIVE_ENV" \
-        -e TRADING_MODE=live \
-        -e TWS_PORT=4001 \
-        -e JAVA_HEAP_SIZE="${JAVA_HEAP_SIZE}" \
-        -p 127.0.0.1:4001:4003 \
-        -p 127.0.0.1:4003:4003 \
-        -p 127.0.0.1:5901:5900 \
-        "$IMAGE"
+    echo "Waiting up to ${LIVE_START_TIMEOUT_SECONDS}s for login/2FA and port 4001..."
+    if wait_for_port 4001 "$LIVE_START_TIMEOUT_SECONDS" 5; then
+        echo "✅ Port 4001 is listening and ready."
+        return 0
+    fi
+    echo "❌ Port 4001 is not listening. The Gateway may be waiting for 2FA approval."
+    echo "   Check 'docker logs ib-gateway-live' and the IB Key prompt."
+    return 1
+}
 
-    echo "✅ ib-gateway-live container launched."
-    echo "Checking port 4001 availability (allowing up to 30s for initialization)..."
-    sleep 5
-    for i in {1..12}; do
-        if is_port_listening 4001; then
-            echo "✅ Port 4001 is listening and ready."
-            return 0
-        fi
-        sleep 2
-    done
-    echo "⚠️ Warning: Port 4001 not listening yet. Check 'docker logs ib-gateway-live'."
+recreate_live() {
+    echo "========================================================================"
+    echo "Recreating Live Gateway (ib-gateway-live) to apply container settings..."
+    echo "WARNING: a recreated container requires a full login + 2FA."
+    echo "========================================================================"
+    if [ ! -f "$LIVE_ENV" ]; then
+        echo "❌ Error: Secrets file '$LIVE_ENV' does not exist."
+        return 1
+    fi
+
+    require_live_host_memory || return 1
+
+    docker rm -f ib-gateway-live >/dev/null 2>&1 || true
+    start_live
 }
 
 stop_live() {
     echo "Stopping Live Gateway (ib-gateway-live)..."
-    if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "ib-gateway-live"; then
-        docker stop ib-gateway-live 2>/dev/null || true
-        docker rm ib-gateway-live 2>/dev/null || true
-        echo "✅ ib-gateway-live stopped and removed."
+    if container_exists; then
+        # Keep the container: removing it discards the IBC reauth state and
+        # forces a full login + 2FA on the next start.
+        docker stop ib-gateway-live >/dev/null 2>&1 || true
+        echo "✅ ib-gateway-live stopped (container preserved)."
     else
-        echo "ib-gateway-live is not running."
+        echo "ib-gateway-live does not exist."
     fi
 }
 
@@ -205,6 +290,11 @@ case "${1:-status}" in
         ;;
     start-live)
         start_live
+        exit $?
+        ;;
+    recreate-live)
+        recreate_live
+        exit $?
         ;;
     stop-live)
         stop_live
@@ -213,7 +303,7 @@ case "${1:-status}" in
         verify_ports
         ;;
     *)
-        echo "Usage: $0 {status|cap-paper|start-live|stop-live|verify-ports}"
+        echo "Usage: $0 {status|cap-paper|start-live|recreate-live|stop-live|verify-ports}"
         exit 1
         ;;
 esac

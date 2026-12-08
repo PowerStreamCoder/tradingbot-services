@@ -283,6 +283,8 @@ jobs:
             sudo cp /etc/systemd/system/bot-control-api.service "$BACKUP_DIR/" 2>/dev/null || true
             sudo cp /etc/systemd/system/sentinel-audit.service "$BACKUP_DIR/" 2>/dev/null || true
             sudo cp /etc/systemd/system/sentinel-audit.timer "$BACKUP_DIR/" 2>/dev/null || true
+            sudo cp /etc/systemd/system/ib-gateway-live-start.service "$BACKUP_DIR/" 2>/dev/null || true
+            sudo cp /etc/systemd/system/ib-gateway-live-start.timer "$BACKUP_DIR/" 2>/dev/null || true
 
             # Back up the operational scripts that this workflow now ships.
             if [ -d "$HOME/scripts" ]; then
@@ -359,7 +361,9 @@ jobs:
                         trade-log-auditor.timer learning-analysis.service \
                         learning-analysis.timer ops-watchdog.service \
                         ops-watchdog.timer sentinel-audit.service \
-                        sentinel-audit.timer "service-failure-notifier@.service"; do
+                        sentinel-audit.timer ib-gateway-live-start.service \
+                        ib-gateway-live-start.timer \
+                        "service-failure-notifier@.service"; do
               sudo chown root:root "/etc/systemd/system/$unit" 2>/dev/null || true
               sudo chmod 644 "/etc/systemd/system/$unit" 2>/dev/null || true
             done
@@ -414,6 +418,8 @@ jobs:
               /etc/systemd/system/ops-watchdog.timer \
               /etc/systemd/system/sentinel-audit.service \
               /etc/systemd/system/sentinel-audit.timer \
+              /etc/systemd/system/ib-gateway-live-start.service \
+              /etc/systemd/system/ib-gateway-live-start.timer \
               "/etc/systemd/system/service-failure-notifier@.service" 2>&1 \
               | grep -v snapd || true)
             if [ -n "$PROBLEMS" ]; then
@@ -433,6 +439,7 @@ jobs:
             TZ=America/New_York date '+Now on VM: %Y-%m-%d %H:%M:%S %Z (America/New_York)'
             sudo systemctl enable --now trading-bot-manager-start.timer
             sudo systemctl enable --now trading-bot-manager-stop.timer
+            sudo systemctl enable --now ib-gateway-live-start.timer
             sudo systemctl enable --now ops-watchdog.timer
             sudo systemctl enable --now learning-analysis.timer
             # Only arm the sentinel audit once its token file is provisioned.
