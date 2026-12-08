@@ -8,7 +8,7 @@ Systemd service definitions, market timer configurations, failure alerting units
 
 This repository manages the OS-level orchestration of trading bots running on the GCP Compute Engine VM:
 - **Fleet Supervision**: `trading-bot-manager.service` runs the bot manager daemon (source maintained in `tradingbot-bots/services/bot_manager.py`) as unprivileged user `i030983`, supervising child bot processes for all enabled symbols in `bots.json`.
-- **Dual Interactive Brokers Gateways**: Enables simultaneous paper and live multi-bot trading via two isolated Docker containers (`ib-gateway` on port 4002, `ib-gateway-live` on port 4001). Paper remains capped at 512 MiB; Live is capped at 768 MiB after the VM is resized to at least 4 GiB. JVM heaps are sized separately (`384` MiB Paper, `192` MiB Live) to leave native-memory headroom.
+- **Dual Interactive Brokers Gateways**: Enables simultaneous paper and live multi-bot trading via two isolated Docker containers (`ib-gateway` on port 4002, `ib-gateway-live` on port 4001). Paper and Live are each capped at 768 MiB after the VM is resized to at least 4 GiB. JVM heaps are sized separately (`384` MiB Paper, `192` MiB Live) to leave native-memory headroom.
 - **Market Schedule Timers**: Systemd timers automatically start bot processes prior to market open (8:51 AM ET) and execute graceful shutdown procedures after market close (4:39 PM ET).
 - **Graceful Shutdown (`stop_bots.sh`)**: Sends orderly SIGTERM signals, providing bots a 25-second window to persist open bucket states and flush logs before hard termination.
 - **Bot Control API Unit (`bot-control-api.service`)**: Runs the authenticated REST command server (`:8080`) enabling remote actions from the Cloud Run Dashboard. Configured with dedicated `WorkingDirectory`, `PYTHONPATH`, and drop-in `override.conf` for `BOT_CONTROL_API_KEY`.
@@ -69,11 +69,11 @@ To allow bots to run concurrently in paper mode and live mode, the VM hosts two 
 
 | Container | Mode | API Port | Socat Port | VNC Port | Secrets File | Memory Limit | JVM Heap |
 |---|---|---|---|---|---|---|---|
-| `ib-gateway` | Paper | `127.0.0.1:4002` | `127.0.0.1:4004` | `127.0.0.1:5900` | `/home/i030983/.ibgateway.env` | `512m` (`swap: 512m`) | `JAVA_HEAP_SIZE=384` |
+| `ib-gateway` | Paper | `127.0.0.1:4002` | `127.0.0.1:4004` | `127.0.0.1:5900` | `/home/i030983/.ibgateway.env` | `768m` (`swap: 768m`) | `JAVA_HEAP_SIZE=384` |
 | `ib-gateway-live` | Live | `127.0.0.1:4001` | `127.0.0.1:4003` | `127.0.0.1:5901` | `/home/i030983/.ibgateway-live.env` | `768m` (`swap: 768m`) | `JAVA_HEAP_SIZE=192` |
 
 > [!IMPORTANT]
-> **Strict Memory Governance**: The `gnzsnz/ib-gateway` image defaults to a 768 MB JVM heap if unconfigured. Keep the host at 4 GiB or larger before applying the Live cap: Paper is `512m` with a `384` MiB heap; Live is `768m` with a `192` MiB heap, leaving room for native JVM growth. Combined gateway footprint is capped at 1.25 GiB. The five-minute health check alerts on either gateway at 80% (high) and 90% (critical) of its container limit.
+> **Strict Memory Governance**: The `gnzsnz/ib-gateway` image defaults to a 768 MB JVM heap if unconfigured. Keep the host at 4 GiB or larger before applying the Live cap: Paper is `768m` with a `384` MiB heap; Live is `768m` with a `192` MiB heap, leaving room for native JVM growth. Combined gateway footprint is capped at 1.5 GiB. The five-minute health check alerts on either gateway at 80% (high) and 90% (critical) of its container limit.
 
 ### Gateway Management CLI (`manage-gateways.sh`)
 

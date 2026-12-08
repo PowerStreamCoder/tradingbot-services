@@ -35,7 +35,7 @@ class TestGatewayConfiguration(unittest.TestCase):
         for svc_name in ["ib-gateway-paper", "ib-gateway-live"]:
             svc = services[svc_name]
             # Verify memory and swap limits
-            expected_limit = "512m" if svc_name == "ib-gateway-paper" else "768m"
+            expected_limit = "768m"
             self.assertEqual(svc.get("mem_limit"), expected_limit)
             self.assertEqual(svc.get("memswap_limit"), expected_limit)
 
@@ -106,7 +106,7 @@ class TestGatewayConfiguration(unittest.TestCase):
         self.assertEqual(res.returncode, 0, f"Syntax error in health-check.sh: {res.stderr}")
 
     def test_gateway_launcher_requires_four_gib_host_for_live_limit(self):
-        """The 768 MiB live limit must not be launched on the current 2 GiB host."""
+        """The 768 MiB live limit must not be launched below the host-memory guard."""
         with open(self.manage_script, "r") as f:
             content = f.read()
         self.assertIn('LIVE_MEM_LIMIT="768m"', content)

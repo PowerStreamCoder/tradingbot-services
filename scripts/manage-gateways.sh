@@ -3,7 +3,7 @@
 # Operational management tool for Dual Interactive Brokers Gateways (Phase 1).
 #
 # Codifies container execution so gateway management is reproducible, versioned
-# in Git, and enforces strict memory limits (Paper 512m; Live 768m).
+# in Git, and enforces strict memory limits (Paper 768m; Live 768m).
 # The Live Gateway requires a >=4 GiB host and has a 192 MiB heap to leave room
 # for JVM native memory under its larger cgroup limit.
 #
@@ -33,7 +33,7 @@ set -uo pipefail
 IMAGE="${IB_GATEWAY_IMAGE:-ghcr.io/gnzsnz/ib-gateway:stable}"
 PAPER_ENV="/home/i030983/.ibgateway.env"
 LIVE_ENV="/home/i030983/.ibgateway-live.env"
-MEM_LIMIT="512m"
+MEM_LIMIT="768m"
 LIVE_MEM_LIMIT="768m"
 MIN_LIVE_HOST_MEM_MB="3800"
 JAVA_HEAP_SIZE="384"
