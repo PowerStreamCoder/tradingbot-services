@@ -51,10 +51,28 @@ class TestGatewayConfiguration(unittest.TestCase):
                 expected_heap, env,
                 f"Service '{svc_name}' must configure {expected_heap} for gnzsnz/ib-gateway"
             )
+            self.assertIn(
+                "TWS_ACCEPT_INCOMING=accept", env,
+                f"Service '{svc_name}' must auto-accept loopback API clients"
+            )
 
             if svc_name == "ib-gateway-live":
                 self.assertEqual(svc.get("restart"), "no")
                 self.assertIn("127.0.0.1:4001:4003", svc.get("ports", []))
+                # #83: predictable 2FA/restart behaviour without bypassing IBKR.
+                for setting in (
+                    "TIME_ZONE=America/New_York",
+                    "TZ=America/New_York",
+                    "AUTO_RESTART_TIME=5:05 PM",
+                    "TWS_COLD_RESTART=08:00",
+                    "TWOFA_TIMEOUT_ACTION=restart",
+                    "RELOGIN_AFTER_TWOFA_TIMEOUT=yes",
+                ):
+                    self.assertIn(setting, env, f"Live Gateway must set {setting}")
+            else:
+                # The gateway API listens on container loopback; the image's
+                # socat bridge is 4004, so host 4002 must target it.
+                self.assertIn("127.0.0.1:4002:4004", svc.get("ports", []))
 
             # Verify loopback-only port bindings
             ports = svc.get("ports", [])
@@ -95,6 +113,80 @@ class TestGatewayConfiguration(unittest.TestCase):
         self.assertIn('MIN_LIVE_HOST_MEM_MB="3800"', content)
         self.assertIn('--memory="${LIVE_MEM_LIMIT}"', content)
         self.assertIn("Refusing to start the ${LIVE_MEM_LIMIT} Live Gateway", content)
+
+    def test_live_gateway_start_preserves_reauth_state(self):
+        """start-live must reuse the container; only recreate-live removes it.
+
+        Removing the container discards the IBC reauthentication state, which
+        forces a full login + IB Key prompt on every start (#83).
+        """
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        start_body = content.split("start_live() {", 1)[1].split("\n}\n", 1)[0]
+        recreate_body = content.split("recreate_live() {", 1)[1].split("\n}\n", 1)[0]
+
+        self.assertIn("docker start ib-gateway-live", start_body)
+        self.assertNotIn("docker rm", start_body)
+        self.assertIn("docker rm -f ib-gateway-live", recreate_body)
+
+        for setting in (
+            "AUTO_RESTART_TIME",
+            "TWS_COLD_RESTART",
+            "TIME_ZONE",
+            "TWOFA_TIMEOUT_ACTION=restart",
+            "RELOGIN_AFTER_TWOFA_TIMEOUT=yes",
+        ):
+            self.assertIn(setting, content)
+
+    def test_live_gateway_stop_keeps_container(self):
+        """stop-live must stop without removing so reauth state survives."""
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        stop_body = content.split("stop_live() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("docker stop ib-gateway-live", stop_body)
+        self.assertNotIn("docker rm", stop_body)
+
+    def test_live_gateway_preopen_timer_and_fleet_gate(self):
+        """The gateway starts before the fleet and the fleet is gated on :4001."""
+        timer = open(os.path.join(self.repo_root, "ib-gateway-live-start.timer")).read()
+        service = open(os.path.join(self.repo_root, "ib-gateway-live-start.service")).read()
+        manager = open(os.path.join(self.repo_root, "trading-bot-manager.service")).read()
+
+        self.assertIn("OnCalendar=Mon-Fri 08:35:00 America/New_York", timer)
+        self.assertIn("Persistent=true", timer)
+        self.assertIn("Unit=ib-gateway-live-start.service", timer)
+        self.assertIn("ExecStart=/home/i030983/scripts/start-live-gateway.sh", service)
+        self.assertIn("OnFailure=service-failure-notifier@%n.service", service)
+        self.assertIn(
+            "ExecStartPre=/home/i030983/scripts/wait-for-live-gateway.sh", manager
+        )
+        self.assertIn("TimeoutStartSec=420", manager)
+
+    def test_preopen_starter_is_idempotent_and_window_guarded(self):
+        """A missed timer replayed overnight must not trigger an IB Key prompt."""
+        starter = os.path.join(self.repo_root, "scripts", "start-live-gateway.sh")
+        gate = os.path.join(self.repo_root, "scripts", "wait-for-live-gateway.sh")
+        for script in (starter, gate):
+            res = subprocess.run(["bash", "-n", script], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Syntax error in {script}: {res.stderr}")
+
+        with open(starter, "r") as f:
+            content = f.read()
+        self.assertIn("already listening; nothing to do", content)
+        self.assertIn("10#$hour_min >= 800 && 10#$hour_min <= 930", content)
+        self.assertIn("LIVE_GATEWAY_START_FORCE", content)
+
+        with open(gate, "r") as f:
+            gate_content = f.read()
+        self.assertIn("Paper bots would crash-loop", gate_content)
+        self.assertIn("exit 1", gate_content)
+
+    def test_health_check_live_window_opens_before_fleet_start(self):
+        """A dead :4001 must alert before 08:51 ET, not at 09:00 ET."""
+        with open(self.health_script, "r") as f:
+            content = f.read()
+        self.assertIn("10#$hour_min >= 830 && 10#$hour_min <= 1700", content)
+        self.assertIn("08:30-17:00 ET", content)
 
     def test_health_check_parses_docker_memory_percent(self):
         """Gateway memory monitoring reads container memory, not host RAM."""
@@ -251,12 +343,12 @@ fi
                 MOCK_DOW=7 MOCK_HM=1200 is_live_trading_window && exit 3 # Sunday
 
                 # 3. Off-hours weekdays -> out of window
-                MOCK_DOW=4 MOCK_HM=0859 is_live_trading_window && exit 4 # 08:59 ET
+                MOCK_DOW=4 MOCK_HM=0829 is_live_trading_window && exit 4 # 08:29 ET
                 MOCK_DOW=4 MOCK_HM=1701 is_live_trading_window && exit 5 # 17:01 ET
                 MOCK_DOW=4 MOCK_HM=2000 is_live_trading_window && exit 6 # 20:00 ET (01:00 UTC overnight)
 
                 # 4. In-window weekdays -> in window (exit code 0 from function)
-                MOCK_DOW=1 MOCK_HM=0900 is_live_trading_window || exit 7 # Mon 09:00 ET
+                MOCK_DOW=1 MOCK_HM=0830 is_live_trading_window || exit 7 # Mon 08:30 ET
                 MOCK_DOW=3 MOCK_HM=1430 is_live_trading_window || exit 8 # Wed 14:30 ET
                 MOCK_DOW=5 MOCK_HM=1700 is_live_trading_window || exit 9 # Fri 17:00 ET
 

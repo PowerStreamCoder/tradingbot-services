@@ -27,10 +27,11 @@ duties — not guaranteed returns. Current status: not achieved.
 This repo contains **only systemd service/timer unit files and shell scripts** — no Python code.
 All Python code (including the bot manager) lives in `tradingbot-bots/`.
 
-- `trading-bot-manager.service` — Main bot manager service
+- `trading-bot-manager.service` — Main bot manager service (gated on the Live Gateway quote feed at start)
 - `trading-bot-manager-start.timer` — Starts bots at 8:51 AM ET Mon-Fri
 - `trading-bot-manager-stop.timer` — Stops bots at 4:39 PM ET Mon-Fri
 - `trading-bot-manager-stop.service` — One-shot stop trigger
+- `ib-gateway-live-start.service` + `.timer` — Starts the Live Gateway (`:4001`) at 8:35 AM ET Mon-Fri before the fleet; idempotent and pre-open-window guarded (#83)
 - `bot-control-api.service` — Dashboard command API (always-running, `Restart=always`)
 - `learning-analysis.service` + `.timer` — Nightly ML analysis at 11:00 PM ET Mon-Fri
 - `ops-watchdog.service` + `.timer` — Operational watchdog every 15 min (`scripts/ops-watchdog.sh`): stale locks, missed scheduled runs, swap, data/config ownership, filesystem hygiene (#310). Emits via `tradingbot-bots/services/notify_alert.py` and publishes `system_health/current` to Firestore for the daily digest.
@@ -52,6 +53,7 @@ All Python code (including the bot manager) lives in `tradingbot-bots/`.
 - Bot manager process: `trading-bot-manager.service` → runs `tradingbot-bots/services/bot_manager.py`
 - Dashboard command API: `bot-control-api.service` → runs `tradingbot-bots/trading/bot_control_api.py`
 - Auto-start schedule: `trading-bot-manager-start.timer` (8:51 AM ET) + `trading-bot-manager-stop.timer` (4:39 PM ET)
+- Live Gateway schedule: `ib-gateway-live-start.timer` (8:35 AM ET weekdays); IBC daily restart 5:05 PM ET, Sunday cold restart 08:00 ET (IB Key approval required) (#83)
 - Trading profile env var: sourced from `/home/i030983/.trading_profile` at service start
 - Bot code deploy path on VM: `/home/i030983/tradingbots`
 

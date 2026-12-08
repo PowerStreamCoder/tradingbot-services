@@ -23,12 +23,20 @@ Environment="GCP_PROJECT=project-dfe26779-9849-4c97-9b6"
 Environment="TRADINGBOT_RUNTIME_DIR=/home/i030983/.bot_runtime"
 EnvironmentFile=/home/i030983/.trading_profile
 
+# Gate the fleet on the Live Gateway quote feed (issue #83). Every paper bot
+# uses :4001 for market data; starting the manager without it makes every bot
+# crash-loop. The pre-open ib-gateway-live-start.timer normally has the gateway
+# ready well before 08:51 ET.
+ExecStartPre=/home/i030983/scripts/wait-for-live-gateway.sh
+
 # Start bot manager
 ExecStart=/home/i030983/venv311/bin/python3 /home/i030983/tradingbots/services/bot_manager.py
 
 # Graceful shutdown (wait 30s for bots to close positions)
 ExecStop=/bin/bash /home/i030983/tradingbots/services/stop_bots.sh
 TimeoutStopSec=30
+# Allow ExecStartPre to wait for the Live Gateway quote feed before failing.
+TimeoutStartSec=420
 
 # Do NOT auto-restart - systemd timer controls start/stop times
 Restart=no

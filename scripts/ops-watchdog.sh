@@ -125,8 +125,10 @@ is_live_trading_window() {
     local dow hour_min
     dow=$(TZ="America/New_York" date +%u 2>/dev/null || date +%u)
     hour_min=$(TZ="America/New_York" date +%H%M 2>/dev/null || date +%H%M)
-    # Monday(1) through Friday(5), 09:00 through 17:00 ET
-    if (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 900 && 10#$hour_min <= 1700 )); then
+    # Monday(1) through Friday(5), 08:30 through 17:00 ET. The window opens
+    # before the 08:35 ET Live Gateway starter so a missing gateway alerts
+    # before the 08:51 ET fleet start (#83).
+    if (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 830 && 10#$hour_min <= 1700 )); then
         return 0
     fi
     return 1

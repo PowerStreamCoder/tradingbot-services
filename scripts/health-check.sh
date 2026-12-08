@@ -47,8 +47,8 @@ IB_PAPER_PORT="${IB_PAPER_PORT:-$IB_PORT}"
 IB_LIVE_PORT="${IB_LIVE_PORT:-4001}"
 CHECK_LIVE_GATEWAY="${CHECK_LIVE_GATEWAY:-auto}"
 LIVE_GATEWAY_MARKET_HOURS_ONLY="${LIVE_GATEWAY_MARKET_HOURS_ONLY:-1}"
-GATEWAY_MEM_WARN_PCT="${GATEWAY_MEM_WARN_PCT:-70}"
-GATEWAY_MEM_CRIT_PCT="${GATEWAY_MEM_CRIT_PCT:-80}"
+GATEWAY_MEM_WARN_PCT="${GATEWAY_MEM_WARN_PCT:-80}"
+GATEWAY_MEM_CRIT_PCT="${GATEWAY_MEM_CRIT_PCT:-90}"
 DISK_THRESHOLD_PCT="${DISK_THRESHOLD_PCT:-80}"
 MEM_AVAIL_FLOOR_PCT="${MEM_AVAIL_FLOOR_PCT:-10}"
 REPEAT_INTERVAL_SECONDS="${REPEAT_INTERVAL_SECONDS:-86400}"
@@ -157,8 +157,10 @@ is_live_trading_window() {
     local dow hour_min
     dow=$(TZ="America/New_York" date +%u 2>/dev/null || date +%u)
     hour_min=$(TZ="America/New_York" date +%H%M 2>/dev/null || date +%H%M)
-    # Monday(1) through Friday(5), 09:00 through 17:00 ET
-    if (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 900 && 10#$hour_min <= 1700 )); then
+    # Monday(1) through Friday(5), 08:30 through 17:00 ET. The window opens
+    # before the 08:35 ET Live Gateway starter and the 08:51 ET fleet start so
+    # a missing :4001 quote feed alerts at ~08:40, not an hour into the session.
+    if (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 830 && 10#$hour_min <= 1700 )); then
         return 0
     fi
     return 1
@@ -229,7 +231,7 @@ if [ "$should_check_live" -eq 1 ]; then
         rm -f "$STATE_DIR/ib-gateway-live" "$STATE_DIR/ib-gateway-live-port" \
             "$STATE_DIR/ib-gateway-live-memory-warning" \
             "$STATE_DIR/ib-gateway-live-memory-critical" 2>/dev/null || true
-        log "outside live trading window (Mon-Fri 09:00-17:00 ET); skipping live gateway checks"
+        log "outside live trading window (Mon-Fri 08:30-17:00 ET); skipping live gateway checks"
     else
         gw_live_ok=1
         docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "ib-gateway-live" && gw_live_ok=0
