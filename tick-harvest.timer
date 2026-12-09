@@ -1,0 +1,20 @@
+[Unit]
+Description=Schedule IBKR Tick Harvest (6:30 PM ET, Weekdays)
+Documentation=https://github.com/PowerStreamCoder/tradingbot-documentation
+
+[Timer]
+# 18:30 ET Mon-Fri: after the 16:39 stop timer and 16:45 auditor, and after
+# the 17:05 IBC gateway restart has settled, so reqHistoricalTicks runs
+# against a stable gateway with the fleet stopped. The harvester resolves
+# the most recent completed ET session itself and skips dates already on
+# disk, so a Persistent catch-up after downtime is a harmless no-op.
+OnCalendar=Mon..Fri 18:30:00 America/New_York
+
+Persistent=true
+
+RandomizedDelaySec=300
+
+Unit=tick-harvest.service
+
+[Install]
+WantedBy=timers.target

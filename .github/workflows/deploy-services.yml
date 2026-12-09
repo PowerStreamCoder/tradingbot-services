@@ -362,7 +362,8 @@ jobs:
                         learning-analysis.timer ops-watchdog.service \
                         ops-watchdog.timer sentinel-audit.service \
                         sentinel-audit.timer ib-gateway-live-start.service \
-                        ib-gateway-live-start.timer \
+                        ib-gateway-live-start.timer tick-harvest.service \
+                        tick-harvest.timer \
                         "service-failure-notifier@.service"; do
               sudo chown root:root "/etc/systemd/system/$unit" 2>/dev/null || true
               sudo chmod 644 "/etc/systemd/system/$unit" 2>/dev/null || true
@@ -420,6 +421,8 @@ jobs:
               /etc/systemd/system/sentinel-audit.timer \
               /etc/systemd/system/ib-gateway-live-start.service \
               /etc/systemd/system/ib-gateway-live-start.timer \
+              /etc/systemd/system/tick-harvest.service \
+              /etc/systemd/system/tick-harvest.timer \
               "/etc/systemd/system/service-failure-notifier@.service" 2>&1 \
               | grep -v snapd || true)
             if [ -n "$PROBLEMS" ]; then
@@ -471,6 +474,16 @@ jobs:
               echo "⚠️  /home/i030983/tradingbot-tools/auditor not found - skipping"
               echo "    trade-log-auditor.timer. Deploy tradingbot-tools to the VM first."
             fi
+            # Same gate for the tick harvester: its script arrives via the
+            # tools deploy (10 min earlier in EDT). Client ID 24 is reserved
+            # for it (bots 3-8, auditor 20/21, flatness 22).
+            if [ -f /home/i030983/tradingbot-tools/scripts/harvest_ibkr_ticks.py ]; then
+              sudo systemctl enable --now tick-harvest.timer
+              echo "✅ tick-harvest.timer enabled (harvester script present)"
+            else
+              echo "⚠️  harvest_ibkr_ticks.py not found - skipping tick-harvest.timer."
+              echo "    Deploy tradingbot-tools to the VM first."
+            fi
             echo "✅ Timers enabled and active"
             echo ""
             echo "⏰ Start timer next fire:"
@@ -485,6 +498,8 @@ jobs:
             systemctl show sentinel-audit.timer --property=NextElapseUSecRealtime --value || true
             echo "⏰ Auditor timer next fire:"
             systemctl show trade-log-auditor.timer --property=NextElapseUSecRealtime --value || true
+            echo "⏰ Tick harvest timer next fire:"
+            systemctl show tick-harvest.timer --property=NextElapseUSecRealtime --value || true
           EOF
 
       - name: Show service status
