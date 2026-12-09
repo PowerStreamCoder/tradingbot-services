@@ -1,0 +1,56 @@
+[Unit]
+Description=IBKR Tick Harvester (record-forward replay capture)
+Documentation=https://github.com/PowerStreamCoder/tradingbot-documentation
+After=network-online.target
+Wants=network-online.target
+Requires=network-online.target
+
+# The harvester pages reqHistoricalTicks for the just-closed session, so it
+# must not race the trading fleet or the auditor's broker reconcile. The
+# 18:30 ET timer runs after the 16:39 stop / 16:45 auditor and after the
+# 17:05 IBC gateway restart has settled.
+After=trading-bot-manager-stop.timer
+Wants=trading-bot-manager-stop.timer
+
+# Page the operator if the harvest breaks (gateway down, auth, pacing).
+OnFailure=service-failure-notifier@%n.service
+
+[Service]
+Type=oneshot
+User=i030983
+Group=i030983
+
+# The harvester code lives in tradingbot-tools and is deployed to this path
+# by that repo's deploy-tools.yml (23:45 ET nightly). This workflow ships
+# only units, scheduled 10 minutes after the tools deploy, so the script is
+# normally present the same night; ExecStartPre makes a missing deploy
+# actionable instead of a bare "No such file".
+ExecStartPre=/usr/bin/test -f /home/i030983/tradingbot-tools/scripts/harvest_ibkr_ticks.py
+
+WorkingDirectory=/home/i030983/tradingbot-tools
+
+Environment=PYTHONPATH=/home/i030983/tradingbot-tools
+# Live gateway market-data port (4001), read-only historical ticks.
+# Client ID 24 is reserved for the harvester: bots use 3-8, auditor 20/21,
+# flatness gate 22. Never reuse a bot client id (competing-session risk).
+Environment=HARVEST_IBKR_HOST=127.0.0.1
+Environment=HARVEST_IBKR_PORT=4001
+Environment=HARVEST_IBKR_CLIENT_ID=24
+Environment=HARVEST_OUTPUT_DIR=/home/i030983/tradingbots/data/ticks
+
+ExecStart=/usr/bin/python3 /home/i030983/tradingbot-tools/scripts/harvest_ibkr_ticks.py
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tick-harvest
+
+# One session per symbol, paged at ~1 chunk/s pacing: a liquid name's day
+# can take several minutes. 30 min cap, 1 GB memory.
+TimeoutStartSec=1800s
+MemoryMax=1G
+CPUQuota=50%
+
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
