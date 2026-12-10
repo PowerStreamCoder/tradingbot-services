@@ -62,7 +62,7 @@ class TestGatewayConfiguration(unittest.TestCase):
                 for setting in (
                     "TIME_ZONE=America/New_York",
                     "TZ=America/New_York",
-                    "AUTO_RESTART_TIME=5:05 PM",
+                    "AUTO_RESTART_TIME=05:05 PM",
                     "TWS_COLD_RESTART=08:00",
                     "TWOFA_TIMEOUT_ACTION=restart",
                     "RELOGIN_AFTER_TWOFA_TIMEOUT=yes",
@@ -77,7 +77,7 @@ class TestGatewayConfiguration(unittest.TestCase):
                 for setting in (
                     "TIME_ZONE=America/New_York",
                     "TZ=America/New_York",
-                    "AUTO_RESTART_TIME=5:05 PM",
+                    "AUTO_RESTART_TIME=05:05 PM",
                 ):
                     self.assertIn(setting, env, f"Paper Gateway must set {setting}")
                 self.assertFalse(
@@ -121,10 +121,46 @@ class TestGatewayConfiguration(unittest.TestCase):
         with open(self.manage_script, "r") as f:
             content = f.read()
         self.assertIn('JAVA_HEAP_SIZE="192"', content)
-        self.assertIn('PAPER_AUTO_RESTART_TIME="5:05 PM"', content)
+        self.assertIn('PAPER_AUTO_RESTART_TIME="05:05 PM"', content)
         cap_body = content.split("cap_paper() {", 1)[1].split("\n}\n", 1)[0]
         self.assertIn('-e AUTO_RESTART_TIME="${PAPER_AUTO_RESTART_TIME}"', cap_body)
         self.assertIn('-e TIME_ZONE="${PAPER_TIME_ZONE}"', cap_body)
+
+    def test_auto_restart_times_zero_padded_for_ibc(self):
+        """IBC rejects non-zero-padded restart times and silently skips the restart.
+
+        Regression (2026-12-09): AUTO_RESTART_TIME="5:05 PM" logged "Auto
+        restart time setting must be hh:mm AM or hh:mm PM" at every login, the
+        17:05 ET restart never fired, the Gateway exited at its nightly
+        logoff, and a full IB Key 2FA prompt fired every weekday morning.
+        """
+        import re
+
+        pattern = re.compile(r"^\d{2}:\d{2} (AM|PM)$")
+
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        for var in ("PAPER_AUTO_RESTART_TIME", "LIVE_AUTO_RESTART_TIME"):
+            m = re.search(rf'^{var}="([^"]+)"', content, re.MULTILINE)
+            self.assertIsNotNone(m, f"{var} not found in manage-gateways.sh")
+            self.assertRegex(
+                m.group(1), pattern,
+                f"{var} must be zero-padded HH:MM AM/PM for IBC",
+            )
+
+        with open(self.compose_file, "r") as f:
+            services = yaml.safe_load(f)["services"]
+        for svc_name in ("ib-gateway-paper", "ib-gateway-live"):
+            values = [
+                e.split("=", 1)[1]
+                for e in services[svc_name].get("environment", [])
+                if e.startswith("AUTO_RESTART_TIME=")
+            ]
+            self.assertEqual(len(values), 1, f"{svc_name} must set AUTO_RESTART_TIME once")
+            self.assertRegex(
+                values[0], pattern,
+                f"{svc_name} AUTO_RESTART_TIME must be zero-padded HH:MM AM/PM for IBC",
+            )
 
     def test_health_check_gateway_memory_warn_requires_sustained_samples(self):
         """Warn fires only after 3 consecutive samples; critical fires at once.
@@ -274,6 +310,13 @@ class TestGatewayConfiguration(unittest.TestCase):
             gate_content = f.read()
         self.assertIn("Paper bots would crash-loop", gate_content)
         self.assertIn("exit 1", gate_content)
+
+        # Host :4001 (docker-proxy/socat) listens before Gateway login
+        # completes, so readiness must verify an authenticated session via
+        # the smoke probe, not just a listening TCP port.
+        for script_content in (content, gate_content):
+            self.assertIn("live_gateway_authenticated", script_content)
+            self.assertIn("smoke-test-live-gateway.py", script_content)
 
     def test_health_check_live_window_opens_before_fleet_start(self):
         """A dead :4001 must alert before 08:51 ET, not at 09:00 ET."""

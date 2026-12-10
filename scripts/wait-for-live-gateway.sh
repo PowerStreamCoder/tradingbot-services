@@ -15,6 +15,9 @@ set -uo pipefail
 PORT="${IB_LIVE_PORT:-4001}"
 TIMEOUT="${LIVE_GATEWAY_GATE_TIMEOUT:-300}"
 POLL_SECONDS="${LIVE_GATEWAY_GATE_POLL_SECONDS:-5}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SMOKE_TEST="$SCRIPT_DIR/smoke-test-live-gateway.py"
+VENV_PYTHON="/home/i030983/venv311/bin/python3"
 
 port_listening() {
     local port="$1"
@@ -29,23 +32,40 @@ port_listening() {
     fi
 }
 
-if port_listening "$PORT"; then
-    echo "Live gateway port ${PORT} is ready."
+live_gateway_authenticated() {
+    # Host :4001 is published by docker-proxy/socat and listens as soon as the
+    # container starts, before the Gateway finishes login. A TCP check alone
+    # therefore passes while an IB Key prompt is still pending (the journal
+    # showed "ready" 4s after container start on 2026-12-09/10). Verify a
+    # real authenticated session with the read-only smoke probe when
+    # available; fall back to the TCP check if the venv or probe is absent.
+    if [ ! -x "$VENV_PYTHON" ] || [ ! -f "$SMOKE_TEST" ]; then
+        return 0
+    fi
+    "$VENV_PYTHON" "$SMOKE_TEST" --skip-market-data --timeout 10 --client-id 97 >/dev/null 2>&1
+}
+
+gateway_ready() {
+    port_listening "$PORT" && live_gateway_authenticated
+}
+
+if gateway_ready; then
+    echo "Live gateway port ${PORT} is ready (authenticated session verified)."
     exit 0
 fi
 
-echo "Live gateway port ${PORT} is not listening; waiting up to ${TIMEOUT}s..."
+echo "Live gateway not ready (port ${PORT} and/or authenticated session); waiting up to ${TIMEOUT}s..."
 waited=0
 while [ "$waited" -lt "$TIMEOUT" ]; do
     sleep "$POLL_SECONDS"
     waited=$((waited + POLL_SECONDS))
-    if port_listening "$PORT"; then
-        echo "✅ Live gateway port ${PORT} became ready after ${waited}s."
+    if gateway_ready; then
+        echo "✅ Live gateway became ready after ${waited}s."
         exit 0
     fi
 done
 
-echo "❌ Live gateway port ${PORT} is not listening after ${TIMEOUT}s."
+echo "❌ Live gateway still not ready after ${TIMEOUT}s."
 echo "   Paper bots would crash-loop on the missing quote feed; refusing to start."
 echo "   Check 'docker logs ib-gateway-live' and approve the IB Key prompt."
 exit 1

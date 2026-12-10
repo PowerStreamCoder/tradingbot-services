@@ -26,7 +26,7 @@ services:
       # restart is configured for Paper, so no unattended login is risked.
       - TIME_ZONE=America/New_York
       - TZ=America/New_York
-      - AUTO_RESTART_TIME=5:05 PM
+      - AUTO_RESTART_TIME=05:05 PM
       # The paper env file still carries the pre-10.26 IBC_* variable names;
       # current images only honour TWS_ACCEPT_INCOMING (default: manual, which
       # leaves bot connections waiting on a dialog).
@@ -53,7 +53,7 @@ services:
       # 2FA; the Sunday cold restart does and must be approved via IB Key.
       - TIME_ZONE=America/New_York
       - TZ=America/New_York
-      - AUTO_RESTART_TIME=5:05 PM
+      - AUTO_RESTART_TIME=05:05 PM
       - TWS_COLD_RESTART=08:00
       - TWOFA_TIMEOUT_ACTION=restart
       - RELOGIN_AFTER_TWOFA_TIMEOUT=yes

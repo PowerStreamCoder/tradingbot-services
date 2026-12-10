@@ -44,11 +44,15 @@ LIVE_MEM_LIMIT="768m"
 MIN_LIVE_HOST_MEM_MB="3800"
 JAVA_HEAP_SIZE="192"
 PAPER_TIME_ZONE="America/New_York"
-PAPER_AUTO_RESTART_TIME="5:05 PM"
+PAPER_AUTO_RESTART_TIME="05:05 PM"
 LIVE_JAVA_HEAP_SIZE="192"
 LIVE_TIME_ZONE="America/New_York"
 # After the 16:39 ET fleet shutdown, while the operator is not needed.
-LIVE_AUTO_RESTART_TIME="5:05 PM"
+# IBC requires a zero-padded HH:MM AM/PM time: "5:05 PM" is rejected at login
+# ("Auto restart time setting must be hh:mm AM or hh:mm PM") and silently
+# never schedules the daily restart, so the Gateway logoff-exits overnight
+# and every morning needs a full IB Key login (observed 2026-12-08/09).
+LIVE_AUTO_RESTART_TIME="05:05 PM"
 # Sundays 08:00 ET (after IBKR's 01:00 ET minimum). Requires IB Key approval.
 LIVE_COLD_RESTART_TIME="08:00"
 LIVE_START_TIMEOUT_SECONDS="${LIVE_START_TIMEOUT_SECONDS:-300}"

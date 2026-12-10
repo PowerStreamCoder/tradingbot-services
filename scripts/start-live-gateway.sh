@@ -17,6 +17,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANAGE_GATEWAYS="$SCRIPT_DIR/manage-gateways.sh"
 PORT="${IB_LIVE_PORT:-4001}"
 READY_TIMEOUT="${LIVE_GATEWAY_READY_TIMEOUT:-240}"
+SMOKE_TEST="$SCRIPT_DIR/smoke-test-live-gateway.py"
+VENV_PYTHON="/home/i030983/venv311/bin/python3"
 
 port_listening() {
     local port="$1"
@@ -31,7 +33,22 @@ port_listening() {
     fi
 }
 
-if port_listening "$PORT"; then
+live_gateway_authenticated() {
+    # Host :4001 is published by docker-proxy/socat and listens before the
+    # Gateway finishes login, so a port check alone passes while an IB Key
+    # prompt is pending. Verify an authenticated session with the read-only
+    # smoke probe when available; fall back to the TCP check otherwise.
+    if [ ! -x "$VENV_PYTHON" ] || [ ! -f "$SMOKE_TEST" ]; then
+        return 0
+    fi
+    "$VENV_PYTHON" "$SMOKE_TEST" --skip-market-data --timeout 10 --client-id 94 >/dev/null 2>&1
+}
+
+gateway_ready() {
+    port_listening "$PORT" && live_gateway_authenticated
+}
+
+if gateway_ready; then
     echo "Live gateway port ${PORT} is already listening; nothing to do."
     exit 0
 fi
@@ -59,8 +76,8 @@ fi
 
 waited=0
 while [ "$waited" -lt "$READY_TIMEOUT" ]; do
-    if port_listening "$PORT"; then
-        echo "✅ Live gateway port ${PORT} is ready."
+    if gateway_ready; then
+        echo "✅ Live gateway port ${PORT} is ready (authenticated session verified)."
         exit 0
     fi
     sleep 5

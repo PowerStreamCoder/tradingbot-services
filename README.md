@@ -110,10 +110,12 @@ avoid an unnecessary prompt every morning:
 | Setting | Value | Effect |
 |---|---|---|
 | `TIME_ZONE` / `TZ` | `America/New_York` | IBC reads restart times in ET |
-| `AUTO_RESTART_TIME` | `5:05 PM` | Daily Gateway restart after the 16:39 ET fleet shutdown; no 2FA |
+| `AUTO_RESTART_TIME` | `05:05 PM` | Daily Gateway restart after the 16:39 ET fleet shutdown; no 2FA |
 | `TWS_COLD_RESTART` | `08:00` | Sunday cold restart (after IBKR's 01:00 ET minimum); requires IB Key approval |
 | `TWOFA_TIMEOUT_ACTION` | `restart` | A timed-out 2FA prompt retries instead of exiting |
 | `RELOGIN_AFTER_TWOFA_TIMEOUT` | `yes` | IBC re-initiates login after a timeout |
+
+> `AUTO_RESTART_TIME` must be zero-padded (`05:05 PM`): IBC rejects `5:05 PM` at login ("Auto restart time setting must be hh:mm AM or hh:mm PM") and silently never schedules the daily restart — the Gateway then logoff-exits overnight and prompts for IB Key every morning (observed 2026-12-08/09). Readiness checks likewise verify an authenticated session (read-only smoke probe), not just a listening `:4001`, because docker-proxy/socat publishes the port before login completes.
 
 `ib-gateway-live-start.timer` starts the Live Gateway at 08:35 ET on weekdays
 before the 08:51 ET fleet start. It is idempotent and only starts the gateway in
