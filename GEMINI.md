@@ -9,16 +9,24 @@ Load it before reasoning about entries, exits or risk.
 
 Two distinct modes — do not conflate them:
 
-- `cc_mode = INCOME` (covered-call income): target **7–14 calendar day** stock holds
-  aligned to the written option tenor. Primary aim is harvested net premium/theta; capital
-  appreciation is secondary. Covered calls are the profit engine, not a defensive overlay.
+- `cc_mode = INCOME` (covered-call income): maximize **retained net premium**
+  (collected − buybacks − option costs) while preserving the 100-share underlying.
+  **No fixed hold floor or minimum holding period** — the former 7–14 day / ≥168h
+  median-hold rule was retired 2026-11-22 (bots#502): measured median stock hold is
+  ~21–22h, so this is an assignment-tolerant, short-hold strategy with a small option
+  overlay (calls ≤14 DTE bought back on stock exit or held to expiry/assignment),
+  **not** a 7–14 day theta-harvesting strategy. Success = net premium yield/retention,
+  assignment/roll churn, and risk-adjusted return/max-DD vs same-symbol buy-and-hold.
+  The stock hold is core-capped at 144h (`exit_policy.py`) — a ceiling, not a floor.
 - `cc_mode = TOTAL_RETURN` (default, growth): maximize risk-adjusted net return (Sharpe)
   versus per-symbol buy-and-hold. **No fixed holding period** — winners run under trailing /
   trend-residence / ATR-target rules. Covered calls are a defensive yield overlay only.
 
 Regime (`BULL` / `NEUTRAL` / `BEAR`) determines *posture*; `cc_mode` determines the
-*objective*. The 7–14 day rule applies **only** to INCOME bots and must never be imposed
-on growth bots.
+*objective*. **Neither mode has a fixed holding period**: do not impose the retired
+7–14 day / ≥168h hold floor on INCOME bots (bots#502), and never impose any fixed
+hold on growth bots. Hard risk exits and the BEAR defensive freeze always override
+income posture (§2 of the contract).
 
 **Return aim (both modes, §10 of the contract):** 15–18% p.a. in bull, 12–15% p.a. in
 neutral, net of costs. These are aims backed by binding measurement and miss-review
