@@ -4,8 +4,14 @@
 #
 # Codifies container execution so gateway management is reproducible, versioned
 # in Git, and enforces strict memory limits (Paper 768m; Live 768m).
-# The Live Gateway requires a >=4 GiB host and has a 192 MiB heap to leave room
-# for JVM native memory under its larger cgroup limit.
+# Both gateways run a 192 MiB heap to leave room for JVM native memory under
+# the cgroup limit. Paper ran 384 MiB until 2026-12-10 (overnight 81-91%
+# flapping alerts as G1 expanded into the allowance; Live at 192 MiB had
+# none) and now also takes Live's daily soft restart below.
+#
+# Paper daily restart: AUTO_RESTART_TIME applies the same IBC soft restart
+# as Live (after the 16:39 ET fleet stop, no re-login). No cold restart /
+# 2FA settings are set for Paper.
 #
 # Live Gateway reauthentication (#83):
 #   * The container is only created once. start-live starts the *existing*
@@ -36,7 +42,9 @@ LIVE_ENV="/home/i030983/.ibgateway-live.env"
 MEM_LIMIT="768m"
 LIVE_MEM_LIMIT="768m"
 MIN_LIVE_HOST_MEM_MB="3800"
-JAVA_HEAP_SIZE="384"
+JAVA_HEAP_SIZE="192"
+PAPER_TIME_ZONE="America/New_York"
+PAPER_AUTO_RESTART_TIME="5:05 PM"
 LIVE_JAVA_HEAP_SIZE="192"
 LIVE_TIME_ZONE="America/New_York"
 # After the 16:39 ET fleet shutdown, while the operator is not needed.
@@ -168,6 +176,9 @@ cap_paper() {
         -e TRADING_MODE=paper \
         -e TWS_PORT=4002 \
         -e JAVA_HEAP_SIZE="${JAVA_HEAP_SIZE}" \
+        -e TIME_ZONE="${PAPER_TIME_ZONE}" \
+        -e TZ="${PAPER_TIME_ZONE}" \
+        -e AUTO_RESTART_TIME="${PAPER_AUTO_RESTART_TIME}" \
         -e TWS_ACCEPT_INCOMING=accept \
         -p 127.0.0.1:4002:4004 \
         -p 127.0.0.1:4004:4004 \
