@@ -49,6 +49,15 @@ CHECK_LIVE_GATEWAY="${CHECK_LIVE_GATEWAY:-auto}"
 LIVE_GATEWAY_MARKET_HOURS_ONLY="${LIVE_GATEWAY_MARKET_HOURS_ONLY:-1}"
 GATEWAY_MEM_WARN_PCT="${GATEWAY_MEM_WARN_PCT:-80}"
 GATEWAY_MEM_CRIT_PCT="${GATEWAY_MEM_CRIT_PCT:-90}"
+# Consecutive 5-minute samples at/above the warn threshold before the
+# high-priority warning fires. Gateway memory is slow-moving and G1 heap
+# expansion makes single samples flap (2026-12-10 overnight on Paper:
+# 81% -> recovered -> 91% -> 87% -> recovered within hours, paging each
+# swing). Critical (>= GATEWAY_MEM_CRIT_PCT) still fires immediately.
+GATEWAY_MEM_WARN_SAMPLES="${GATEWAY_MEM_WARN_SAMPLES:-3}"
+case "$GATEWAY_MEM_WARN_SAMPLES" in
+    ''|*[!0-9]*|0) GATEWAY_MEM_WARN_SAMPLES=1 ;;
+esac
 DISK_THRESHOLD_PCT="${DISK_THRESHOLD_PCT:-80}"
 MEM_AVAIL_FLOOR_PCT="${MEM_AVAIL_FLOOR_PCT:-10}"
 REPEAT_INTERVAL_SECONDS="${REPEAT_INTERVAL_SECONDS:-86400}"
@@ -148,6 +157,74 @@ container_memory_pct() {
     fi
 }
 
+# Absolute usage "<used> / <limit>" (e.g. "579.2MiB / 768MiB") for alert text,
+# so a percentage can be judged against the actual container cap.
+container_memory_usage() {
+    local container="$1"
+    local usage
+    usage=$(docker stats --no-stream --format '{{.MemUsage}}' "$container" 2>/dev/null | head -n 1)
+    if [ -n "$usage" ]; then
+        printf '%s\n' "$usage"
+    else
+        return 1
+    fi
+}
+
+# One-line restart/OOM context for alert text: helps tell a slowly growing
+# long-lived container from a fresh one already near its cap.
+container_memory_info() {
+    local container="$1"
+    docker inspect -f 'started={{.State.StartedAt}} OOMKilled={{.State.OOMKilled}} restarts={{.RestartCount}}' \
+        "$container" 2>/dev/null | head -n 1
+}
+
+# check_gateway_memory <container> <label> <key-prefix>
+# Warn only after GATEWAY_MEM_WARN_SAMPLES consecutive samples at/above the
+# warn threshold (tracked in <key-prefix>-memory-warning.samples); critical
+# fires on the first sample. A standing warning keeps reporting each run
+# (notify_alert.py throttles repeats per incident, as before).
+check_gateway_memory() {
+    local container="$1" label="$2" prefix="$3"
+    local pct detail info samples samples_file
+    pct=$(container_memory_pct "$container" || true)
+    if [ -z "$pct" ]; then
+        log "could not read Docker memory usage for $container"
+        return 0
+    fi
+    samples_file="$STATE_DIR/${prefix}-memory-warning.samples"
+    detail=$(container_memory_usage "$container" || true)
+    detail=${detail:-usage unknown}
+    if awk -v pct="$pct" -v threshold="$GATEWAY_MEM_CRIT_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
+        rm -f "$samples_file"
+        report 0 "${prefix}-memory-warning" high "IB Gateway $label memory is elevated" ""
+        info=$(container_memory_info "$container" || true)
+        report 1 "${prefix}-memory-critical" critical \
+            "IB Gateway $label memory is critical (${pct}%)" \
+            "The $label gateway is using ${pct}% of its container memory limit (${detail}; critical threshold ${GATEWAY_MEM_CRIT_PCT}%). ${info:-inspect unavailable.} Investigate cgroup/JVM usage before OOM; plan an off-hours gateway recycle (scripts/manage-gateways.sh), do not restart during RTH."
+    elif awk -v pct="$pct" -v threshold="$GATEWAY_MEM_WARN_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
+        samples=0
+        if [ -f "$samples_file" ]; then
+            samples=$(cat "$samples_file" 2>/dev/null || true)
+            case "$samples" in ''|*[!0-9]*) samples=0 ;; esac
+        fi
+        samples=$((samples + 1))
+        printf '%s\n' "$samples" > "$samples_file" 2>/dev/null || true
+        report 0 "${prefix}-memory-critical" critical "IB Gateway $label memory is critical" ""
+        if [ "$samples" -ge "$GATEWAY_MEM_WARN_SAMPLES" ] || [ -f "$STATE_DIR/${prefix}-memory-warning" ]; then
+            info=$(container_memory_info "$container" || true)
+            report 1 "${prefix}-memory-warning" high \
+                "IB Gateway $label memory is elevated (${pct}%)" \
+                "The $label gateway is using ${pct}% of its container memory limit (${detail}; warning threshold ${GATEWAY_MEM_WARN_PCT}%, sustained ${samples} samples). ${info:-inspect unavailable.} If this persists across a daily restart, lower JAVA_HEAP_SIZE (scripts/manage-gateways.sh cap-paper / recreate-live) during an off-hours window."
+        else
+            log "IB Gateway $label memory ${pct}% at/above ${GATEWAY_MEM_WARN_PCT}% (sample ${samples}/${GATEWAY_MEM_WARN_SAMPLES}); warning suppressed until sustained"
+        fi
+    else
+        rm -f "$samples_file"
+        report 0 "${prefix}-memory-warning" high "IB Gateway $label memory is elevated" ""
+        report 0 "${prefix}-memory-critical" critical "IB Gateway $label memory is critical" ""
+    fi
+}
+
 # Check if current time is within US regular live trading window (Mon-Fri 09:00 - 17:00 ET).
 # Off-hours gateway shutdowns (e.g. IBKR nightly reset ~00:00-01:00 UTC) are expected.
 is_live_trading_window() {
@@ -197,23 +274,7 @@ report "$port_ok" ib-gateway-port critical \
     "IB Gateway API port ${IB_PAPER_PORT} (Paper) is not listening" \
     "Nothing is listening on tcp/${IB_PAPER_PORT}: the paper container is up but not serving the API. Bots will fail to connect."
 
-paper_mem_pct=$(container_memory_pct ib-gateway || true)
-if [ -z "$paper_mem_pct" ]; then
-    log "could not read Docker memory usage for ib-gateway"
-elif awk -v pct="$paper_mem_pct" -v threshold="$GATEWAY_MEM_CRIT_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
-    report 0 ib-gateway-paper-memory-warning high "IB Gateway Paper memory is elevated" ""
-    report 1 ib-gateway-paper-memory-critical critical \
-        "IB Gateway Paper memory is critical (${paper_mem_pct}%)" \
-        "The paper gateway is using ${paper_mem_pct}% of its container memory limit (critical threshold ${GATEWAY_MEM_CRIT_PCT}%). Investigate cgroup/JVM usage before OOM."
-elif awk -v pct="$paper_mem_pct" -v threshold="$GATEWAY_MEM_WARN_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
-    report 1 ib-gateway-paper-memory-warning high \
-        "IB Gateway Paper memory is elevated (${paper_mem_pct}%)" \
-        "The paper gateway is using ${paper_mem_pct}% of its container memory limit (warning threshold ${GATEWAY_MEM_WARN_PCT}%)."
-    report 0 ib-gateway-paper-memory-critical critical "IB Gateway Paper memory is critical" ""
-else
-    report 0 ib-gateway-paper-memory-warning high "IB Gateway Paper memory is elevated" ""
-    report 0 ib-gateway-paper-memory-critical critical "IB Gateway Paper memory is critical" ""
-fi
+check_gateway_memory ib-gateway Paper ib-gateway-paper
 
 # 3b. IB Gateway Live container & port (Dual Gateway Mode) --------------------
 should_check_live=0
@@ -230,6 +291,7 @@ if [ "$should_check_live" -eq 1 ]; then
     if ! is_live_trading_window; then
         rm -f "$STATE_DIR/ib-gateway-live" "$STATE_DIR/ib-gateway-live-port" \
             "$STATE_DIR/ib-gateway-live-memory-warning" \
+            "$STATE_DIR/ib-gateway-live-memory-warning.samples" \
             "$STATE_DIR/ib-gateway-live-memory-critical" 2>/dev/null || true
         log "outside live trading window (Mon-Fri 08:30-17:00 ET); skipping live gateway checks"
     else
@@ -246,23 +308,7 @@ if [ "$should_check_live" -eq 1 ]; then
                 "IB Gateway Live API port ${IB_LIVE_PORT} is not listening" \
                 "Nothing is listening on tcp/${IB_LIVE_PORT}: the live gateway is up but not serving the API."
 
-            live_mem_pct=$(container_memory_pct ib-gateway-live || true)
-            if [ -z "$live_mem_pct" ]; then
-                log "could not read Docker memory usage for ib-gateway-live"
-            elif awk -v pct="$live_mem_pct" -v threshold="$GATEWAY_MEM_CRIT_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
-                report 0 ib-gateway-live-memory-warning high "IB Gateway Live memory is elevated" ""
-                report 1 ib-gateway-live-memory-critical critical \
-                    "IB Gateway Live memory is critical (${live_mem_pct}%)" \
-                    "The live gateway is using ${live_mem_pct}% of its container memory limit (critical threshold ${GATEWAY_MEM_CRIT_PCT}%). Investigate cgroup/JVM usage before OOM."
-            elif awk -v pct="$live_mem_pct" -v threshold="$GATEWAY_MEM_WARN_PCT" 'BEGIN { exit !(pct >= threshold) }'; then
-                report 1 ib-gateway-live-memory-warning high \
-                    "IB Gateway Live memory is elevated (${live_mem_pct}%)" \
-                    "The live gateway is using ${live_mem_pct}% of its container memory limit (warning threshold ${GATEWAY_MEM_WARN_PCT}%)."
-                report 0 ib-gateway-live-memory-critical critical "IB Gateway Live memory is critical" ""
-            else
-                report 0 ib-gateway-live-memory-warning high "IB Gateway Live memory is elevated" ""
-                report 0 ib-gateway-live-memory-critical critical "IB Gateway Live memory is critical" ""
-            fi
+            check_gateway_memory ib-gateway-live Live ib-gateway-live
         fi
     fi
 fi

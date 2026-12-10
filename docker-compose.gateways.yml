@@ -2,6 +2,11 @@
 # Ref: SIMULTANEOUS_PAPER_LIVE_TRADING_DESIGN.md §2.1, §2.2
 # Memory limits: Paper 768 MiB; Live 768 MiB. The Live limit requires a host with
 # at least 4 GiB RAM. Keep each JVM heap below its cap for native-memory headroom.
+# Both gateways run a 192 MiB heap: Paper ran 384 MiB until 2026-12-10, when
+# overnight alerts showed G1 expanding into that allowance (81-91% of the
+# container cap, flapping within hours) while Live ran the same image at
+# 192 MiB with no memory alerts. Paper now also mirrors Live's daily IBC
+# soft restart (AUTO_RESTART_TIME, no re-login) to reset heap/native growth.
 
 services:
   ib-gateway-paper:
@@ -15,7 +20,13 @@ services:
     environment:
       - TRADING_MODE=paper
       - TWS_PORT=4002
-      - JAVA_HEAP_SIZE=384
+      - JAVA_HEAP_SIZE=192
+      # Daily IBC soft restart after the 16:39 ET fleet stop (mirrors Live,
+      # #83): clears heap/native accumulation without a re-login. No cold
+      # restart is configured for Paper, so no unattended login is risked.
+      - TIME_ZONE=America/New_York
+      - TZ=America/New_York
+      - AUTO_RESTART_TIME=5:05 PM
       # The paper env file still carries the pre-10.26 IBC_* variable names;
       # current images only honour TWS_ACCEPT_INCOMING (default: manual, which
       # leaves bot connections waiting on a dialog).

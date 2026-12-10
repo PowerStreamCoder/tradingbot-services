@@ -39,14 +39,13 @@ class TestGatewayConfiguration(unittest.TestCase):
             self.assertEqual(svc.get("mem_limit"), expected_limit)
             self.assertEqual(svc.get("memswap_limit"), expected_limit)
 
-            # Keep each JVM heap below its container cap; Live needs more native
-            # memory headroom because its market-data clients share the gateway.
+            # Keep each JVM heap below its container cap for native headroom.
+            # Paper matched Live at 192 MiB on 2026-12-10: at 384 MiB its G1
+            # heap expanded into the allowance and flapped 81-91% overnight,
+            # while Live (same image, heavier market-data load) at 192 MiB
+            # never alerted.
             env = svc.get("environment", [])
-            expected_heap = (
-                "JAVA_HEAP_SIZE=384"
-                if svc_name == "ib-gateway-paper"
-                else "JAVA_HEAP_SIZE=192"
-            )
+            expected_heap = "JAVA_HEAP_SIZE=192"
             self.assertIn(
                 expected_heap, env,
                 f"Service '{svc_name}' must configure {expected_heap} for gnzsnz/ib-gateway"
@@ -73,6 +72,18 @@ class TestGatewayConfiguration(unittest.TestCase):
                 # The gateway API listens on container loopback; the image's
                 # socat bridge is 4004, so host 4002 must target it.
                 self.assertIn("127.0.0.1:4002:4004", svc.get("ports", []))
+                # Daily IBC soft restart (no re-login, no cold restart) after
+                # the 16:39 ET fleet stop, mirroring Live.
+                for setting in (
+                    "TIME_ZONE=America/New_York",
+                    "TZ=America/New_York",
+                    "AUTO_RESTART_TIME=5:05 PM",
+                ):
+                    self.assertIn(setting, env, f"Paper Gateway must set {setting}")
+                self.assertFalse(
+                    any(s.startswith("TWS_COLD_RESTART") for s in env),
+                    "Paper must not cold-restart (would need an unattended login)",
+                )
 
             # Verify loopback-only port bindings
             ports = svc.get("ports", [])
@@ -104,6 +115,89 @@ class TestGatewayConfiguration(unittest.TestCase):
         """Verify health-check.sh passes bash syntax check."""
         res = subprocess.run(["bash", "-n", self.health_script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"Syntax error in health-check.sh: {res.stderr}")
+
+    def test_paper_gateway_cap_paper_matches_compose_heap_and_restart(self):
+        """cap-paper must recreate Paper with the compose heap/restart settings."""
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        self.assertIn('JAVA_HEAP_SIZE="192"', content)
+        self.assertIn('PAPER_AUTO_RESTART_TIME="5:05 PM"', content)
+        cap_body = content.split("cap_paper() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('-e AUTO_RESTART_TIME="${PAPER_AUTO_RESTART_TIME}"', cap_body)
+        self.assertIn('-e TIME_ZONE="${PAPER_TIME_ZONE}"', cap_body)
+
+    def test_health_check_gateway_memory_warn_requires_sustained_samples(self):
+        """Warn fires only after 3 consecutive samples; critical fires at once.
+
+        Reproduces the 2026-12-10 overnight flap (81% -> 91% -> 87%) against
+        check_gateway_memory with a mocked docker CLI.
+        """
+        import shlex
+        import tempfile
+
+        with open(self.health_script, "r") as f:
+            content = f.read()
+
+        def extract(name):
+            start = content.index(f"{name}() {{")
+            end = content.index("\n}", start) + 2
+            return content[start:end]
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = os.path.join(td, "health-state")
+            os.makedirs(state_dir)
+            calls_file = os.path.join(td, "notify-calls.txt")
+            counts_file = os.path.join(td, "stage-counts.txt")
+            script = f"""
+            set -u
+            STATE_DIR={shlex.quote(state_dir)}
+            ALERT_FILE={shlex.quote(os.path.join(td, "health-alerts.log"))}
+            LOG_FILE={shlex.quote(os.path.join(td, "health-check.log"))}
+            ALERTS=0
+            GATEWAY_MEM_WARN_PCT=80
+            GATEWAY_MEM_CRIT_PCT=90
+            GATEWAY_MEM_WARN_SAMPLES=3
+            now() {{ printf 'test-time\\n'; }}
+            date() {{ printf '%s\\n' 100; }}
+            email_alert() {{ printf '%s|%s|%s\\n' "$1" "$3" "$4" >> {shlex.quote(calls_file)}; }}
+            docker() {{
+                case "$*" in
+                    *MemPerc*) printf '%s\\n' "$MOCK_PCT" ;;
+                    *MemUsage*) printf '650MiB / 768MiB\\n' ;;
+                    *inspect*) printf 'started=2026-12-09T23:45:08Z OOMKilled=false restarts=2\\n' ;;
+                esac
+            }}
+            {extract("report")}
+            {extract("container_memory_pct")}
+            {extract("container_memory_usage")}
+            {extract("container_memory_info")}
+            {extract("check_gateway_memory")}
+            stage() {{ local n=0; [ -f {shlex.quote(calls_file)} ] && n=$(wc -l < {shlex.quote(calls_file)}); printf '%s\\n' "$n" >> {shlex.quote(counts_file)}; }}
+            MOCK_PCT="81.16%" check_gateway_memory ib-gateway Paper ib-gateway-paper
+            stage
+            MOCK_PCT="81.59%" check_gateway_memory ib-gateway Paper ib-gateway-paper
+            stage
+            MOCK_PCT="86.70%" check_gateway_memory ib-gateway Paper ib-gateway-paper
+            stage
+            MOCK_PCT="91.01%" check_gateway_memory ib-gateway Paper ib-gateway-paper
+            stage
+            MOCK_PCT="50.00%" check_gateway_memory ib-gateway Paper ib-gateway-paper
+            stage
+            """
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            with open(counts_file) as f:
+                stages = [int(line.strip()) for line in f if line.strip()]
+            # s1: suppressed, s2: suppressed, s3: warning email (1),
+            # crit sample: warning-recovered + critical (3), drop: critical-recovered (4)
+            self.assertEqual(stages, [0, 0, 1, 3, 4])
+
+            with open(calls_file) as f:
+                calls = f.read()
+            self.assertIn("650MiB / 768MiB", calls)
+            self.assertIn("started=2026-12-09T23:45:08Z OOMKilled=false restarts=2", calls)
+            self.assertIn("sustained 3 samples", calls)
 
     def test_gateway_launcher_requires_four_gib_host_for_live_limit(self):
         """The 768 MiB live limit must not be launched below the host-memory guard."""
