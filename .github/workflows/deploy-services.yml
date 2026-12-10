@@ -77,6 +77,36 @@ jobs:
           print('✅ Schedule assertion: cron 55 3 * * 2-6 = 23:55 EDT / 22:55 EST ET')
           PY
 
+      # GitHub cron delivery is best-effort: in Dec 2026 the 03:55 UTC slot
+      # was repeatedly delivered 11-14h late, landing in the trading session
+      # (the bots 03:00 UTC slot restarted the live fleet at 12:53 ET on
+      # 2026-12-10). A scheduled run inside the fleet window (weekday
+      # 08:45-16:45 ET) must abort before touching the VM; the next slot or
+      # a deliberate pre-market dispatch picks the changes up.
+      # Manual dispatches are operator-chosen and stay unguarded.
+      - name: Guard scheduled run against fleet window
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from datetime import datetime, time, timezone
+          from zoneinfo import ZoneInfo
+
+          now_et = datetime.now(timezone.utc).astimezone(ZoneInfo('America/New_York'))
+          in_fleet_window = (
+              now_et.weekday() < 5
+              and time(8, 45) <= now_et.time() < time(16, 45)
+          )
+          if os.environ.get('EVENT_NAME') == 'schedule' and in_fleet_window:
+              print(f"::error::Scheduled deploy delivered late at {now_et:%Y-%m-%d %H:%M %Z} ET, "
+                    "inside the fleet window (weekday 08:45-16:45 ET). Aborting before any "
+                    "VM contact; changes stay on main for the next slot or a pre-market dispatch.")
+              raise SystemExit(1)
+          print(f"✅ Fleet-window guard: event={os.environ.get('EVENT_NAME')}, "
+                f"now {now_et:%Y-%m-%d %H:%M:%S %Z} ET — safe to proceed")
+          PY
+
       - name: Verify required secrets
         run: |
           if [ -z "${{ secrets.VM_HOST }}" ]; then
