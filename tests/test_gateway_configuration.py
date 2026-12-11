@@ -758,6 +758,23 @@ fi
         self.assertIn('dow=$(TZ="America/New_York" date +%u 2>/dev/null || date +%u)', content,
                       "Weekend tolerance DOW calculation must use America/New_York timezone to prevent false alerts on Monday evening (Tuesday UTC)")
 
+    def test_ops_watchdog_detects_tick_harvest_stall(self):
+        """A hung reqHistoricalTicks must page within one watchdog cycle,
+        not at systemd's 7200s TimeoutStartSec. The harvester streams to a
+        flushed-per-chunk .partial, so a frozen .partial mtime while
+        tick-harvest.service is active is the stall signal."""
+        with open(self.watchdog_script, "r") as f:
+            content = f.read()
+
+        self.assertIn('TICK_HARVEST_STALL_MIN="${TICK_HARVEST_STALL_MIN:-10}"', content)
+        self.assertIn('TICKS_DIR="${TICKS_DIR:-$HOME/tradingbots/data/ticks}"', content)
+        self.assertIn("systemctl is-active --quiet tick-harvest.service", content)
+        self.assertIn('"$TICKS_DIR"/*/*.csv.partial', content)
+        self.assertIn('report 1 "tick-harvest-stall:$partial_name" high', content)
+        # Recovery: standing faults clear when the service stops or the
+        # .partial is renamed away on completion.
+        self.assertIn('report 0 "tick-harvest-stall:$partial_name" high', content)
+
 
 class TestWatchdogAuditVerdict(unittest.TestCase):
     """#155 AUD-014: silent audit verdicts must page within one watchdog cycle."""

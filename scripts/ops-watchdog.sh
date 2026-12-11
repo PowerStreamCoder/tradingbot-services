@@ -14,6 +14,8 @@
 #      firing (auditor, nightly backup, learning analysis).
 #   2b. Audit verdict quality — two inconclusive audits in a row, or an alert
 #      dispatch failure, neither of which fails the systemd unit (#155 AUD-014).
+#   2c. Tick-harvest stall — a hung reqHistoricalTicks freezes the harvester's
+#      .partial mtime while the unit stays "active" for up to its 7200s timeout.
 #   3. Swap saturation — health-check.sh watches available RAM %; sustained swap
 #      is a distinct early-OOM signal (350 MB seen in the audit).
 #   4. Ownership drift — data/config dirs becoming root-owned, which breaks the
@@ -69,6 +71,8 @@ IB_PAPER_PORT="${IB_PAPER_PORT:-4002}"
 IB_LIVE_PORT="${IB_LIVE_PORT:-4001}"
 CHECK_LIVE_GATEWAY="${CHECK_LIVE_GATEWAY:-auto}"
 LIVE_GATEWAY_MARKET_HOURS_ONLY="${LIVE_GATEWAY_MARKET_HOURS_ONLY:-1}"
+TICKS_DIR="${TICKS_DIR:-$HOME/tradingbots/data/ticks}"
+TICK_HARVEST_STALL_MIN="${TICK_HARVEST_STALL_MIN:-10}"
 
 DRY_RUN_FLAG=""
 if [ "${OPS_WATCHDOG_DRY_RUN:-0}" = "1" ]; then
@@ -440,6 +444,53 @@ PY
             report 0 audit-inconclusive high "Two consecutive inconclusive audit runs" ""
             report 0 audit-dispatch-error high "Audit alert dispatch failed" ""
         fi
+    fi
+fi
+
+# 2c. Tick harvest stall ------------------------------------------------------
+# tick-harvest streams each symbol to <SYM>_ticks_<DATE>.csv.partial (flushed
+# per chunk) and renames it to .csv only when paging completes and a
+# completeness probe passes. Normal paging advances the .partial mtime every
+# ~2.5s; a hung reqHistoricalTicks call (per-request calls have no timeout)
+# freezes it while the unit stays "active" until systemd's 7200s
+# TimeoutStartSec fires. The watchdog runs every 15m, so flagging a .partial
+# unwritten for TICK_HARVEST_STALL_MIN while the service is active surfaces a
+# hang well inside that budget. systemctl absent (dev boxes): no alert (§2).
+if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet tick-harvest.service 2>/dev/null; then
+        # Clear faults for partials that completed (renamed away) since the
+        # previous run — the loop below never revisits those keys.
+        for marker in "$STATE_DIR"/tick-harvest-stall:*; do
+            [ -e "$marker" ] || continue
+            partial_name=${marker##*/tick-harvest-stall:}
+            if ! find "$TICKS_DIR" -name "$partial_name" -print -quit 2>/dev/null | grep -q .; then
+                report 0 "tick-harvest-stall:$partial_name" high "IBKR tick harvest stalled: $partial_name" ""
+            fi
+        done
+        if [ -d "$TICKS_DIR" ]; then
+            for partial in "$TICKS_DIR"/*/*.csv.partial; do
+                [ -e "$partial" ] || continue
+                mtime=$(file_mtime "$partial")
+                [ -n "$mtime" ] || continue
+                age_min=$(( (now_epoch - mtime) / 60 ))
+                partial_name=$(basename "$partial")
+                if [ "$age_min" -gt "$TICK_HARVEST_STALL_MIN" ]; then
+                    report 1 "tick-harvest-stall:$partial_name" high \
+                        "IBKR tick harvest stalled: $partial_name (${age_min}m without progress)" \
+                        "Tick harvest partial '$partial' has not been written for ${age_min} minutes (limit ${TICK_HARVEST_STALL_MIN}m) while tick-harvest.service is active — a reqHistoricalTicks call is likely hung (per-request calls have no timeout; systemd would otherwise only kill the unit at its 7200s TimeoutStartSec). Ticks paged so far are preserved in the .partial. Remediation: journalctl -u tick-harvest.service --since '-30 min' --no-pager; if hung, sudo systemctl restart tick-harvest.service (the interrupted symbol re-harvests on the next run; no final .csv exists for it)."
+                else
+                    report 0 "tick-harvest-stall:$partial_name" high "IBKR tick harvest stalled: $partial_name" ""
+                fi
+            done
+        fi
+    else
+        # Service not running: any stall is over (finished, failed, or killed
+        # at the timeout). Clear all standing tick-harvest stall faults.
+        for marker in "$STATE_DIR"/tick-harvest-stall:*; do
+            [ -e "$marker" ] || continue
+            partial_name=${marker##*/tick-harvest-stall:}
+            report 0 "tick-harvest-stall:$partial_name" high "IBKR tick harvest stalled: $partial_name" ""
+        done
     fi
 fi
 
