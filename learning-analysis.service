@@ -24,7 +24,9 @@ Environment="GCP_PROJECT=project-dfe26779-9849-4c97-9b6"
 # clamped_micro non-regression gate can actually fire. Without this flag the
 # engine sets backtest_status="queued" but nothing ever dequeues it (#269).
 # The worker is detached (start_new_session) and does not count against this
-# unit's TimeoutStartSec=300s oneshot budget.
+# unit's TimeoutStartSec=300s oneshot budget. KillMode=process (below) keeps
+# it out of the control-group teardown when this oneshot exits — without it,
+# systemd kills the worker with the unit.
 ExecStart=/usr/bin/python3 /home/i030983/tradingbots/scripts/run_learning_analysis.py --run-async-backtests
 
 # Logging
@@ -40,6 +42,11 @@ CPUQuota=50%
 
 # Restart policy (don't restart - it's a one-shot)
 Restart=no
+
+# Only signal the main process on stop: the detached async backtest worker
+# (start_new_session) still runs in this unit's cgroup and would otherwise
+# be killed when the oneshot exits, mid-simulation.
+KillMode=process
 
 [Install]
 WantedBy=multi-user.target
