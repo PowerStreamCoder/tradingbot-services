@@ -52,10 +52,13 @@ SyslogIdentifier=tick-harvest
 # 1.1s pacing sleep PLUS ~1.35s/request IBKR latency ~= 2.45s per chunk
 # measured on the VM. The fleet is 7 symbols, so a full day is 1-2h of
 # chunks: the first run (2026-12-10) wrote only 5 of 7 symbols before the
-# old 1800s cap SIGTERMed it mid-symbol (Result=timeout, in-memory ticks
-# for the interrupted symbol lost). 7200s leaves headroom for a busy day
-# while still bounding a genuinely hung request; worst case an 18:30 ET
-# start still ends long before the next trading day.
+# old 1800s cap SIGTERMed it mid-symbol (Result=timeout; ticks were then
+# buffered in memory, so the interrupted symbol was lost entirely — the
+# harvester now streams to a .partial file renamed only on verified
+# completion, and ops-watchdog flags a .partial stalled >10m). 7200s
+# leaves headroom for a busy day while still bounding a genuinely hung
+# request; worst case an 18:30 ET start still ends long before the next
+# trading day.
 TimeoutStartSec=7200s
 MemoryMax=1G
 CPUQuota=50%
