@@ -37,6 +37,10 @@ Environment=HARVEST_IBKR_HOST=127.0.0.1
 Environment=HARVEST_IBKR_PORT=4001
 Environment=HARVEST_IBKR_CLIENT_ID=24
 Environment=HARVEST_OUTPUT_DIR=/home/i030983/tradingbots/data/ticks
+# stdout is block-buffered to the journal by default; without this the
+# per-symbol [HARVEST] progress lines never reached journalctl and were
+# lost when systemd SIGTERMed the process at the timeout (2026-12-10).
+Environment=PYTHONUNBUFFERED=1
 
 ExecStart=/usr/bin/python3 /home/i030983/tradingbot-tools/scripts/harvest_ibkr_ticks.py
 
@@ -44,9 +48,15 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=tick-harvest
 
-# One session per symbol, paged at ~1 chunk/s pacing: a liquid name's day
-# can take several minutes. 30 min cap, 1 GB memory.
-TimeoutStartSec=1800s
+# One session per symbol, paged at 1000 ticks/request (IBKR max) with
+# 1.1s pacing sleep PLUS ~1.35s/request IBKR latency ~= 2.45s per chunk
+# measured on the VM. The fleet is 7 symbols, so a full day is 1-2h of
+# chunks: the first run (2026-12-10) wrote only 5 of 7 symbols before the
+# old 1800s cap SIGTERMed it mid-symbol (Result=timeout, in-memory ticks
+# for the interrupted symbol lost). 7200s leaves headroom for a busy day
+# while still bounding a genuinely hung request; worst case an 18:30 ET
+# start still ends long before the next trading day.
+TimeoutStartSec=7200s
 MemoryMax=1G
 CPUQuota=50%
 
