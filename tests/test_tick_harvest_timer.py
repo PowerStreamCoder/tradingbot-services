@@ -31,6 +31,17 @@ def test_service_uses_reserved_client_id_and_tools_path():
     assert "bots use 3-8" in SERVICE
 
 
+def test_service_timeout_allows_full_fleet_harvest():
+    # Regression (2026-12-10): the first VM run was SIGTERMed at the old
+    # 1800s cap (Result=timeout) after writing only 5 of 7 symbols.
+    # Measured throughput is ~2.45s per 1000-tick chunk (1.1s pacing sleep
+    # + IBKR latency) across 7 symbols, so a full day needs 1-2h.
+    assert "TimeoutStartSec=7200s" in SERVICE
+    # Progress must reach the journal: block-buffered stdout lost every
+    # [HARVEST] line when the 2026-12-10 run was killed.
+    assert "Environment=PYTHONUNBUFFERED=1" in SERVICE
+
+
 def test_deploy_workflow_enables_tick_harvest_conditionally():
     # Ships via the *.service/*.timer glob copy...
     assert "SERVICE_FILES=$(ls *.service" in WORKFLOW
