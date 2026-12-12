@@ -49,17 +49,24 @@ StandardError=journal
 SyslogIdentifier=tick-harvest
 
 # One session per symbol, paged at 1000 ticks/request (IBKR max) with
-# 1.1s pacing sleep PLUS ~1.35s/request IBKR latency ~= 2.45s per chunk
-# measured on the VM. The fleet is 7 symbols, so a full day is 1-2h of
-# chunks: the first run (2026-12-10) wrote only 5 of 7 symbols before the
-# old 1800s cap SIGTERMed it mid-symbol (Result=timeout; ticks were then
-# buffered in memory, so the interrupted symbol was lost entirely — the
-# harvester now streams to a .partial file renamed only on verified
-# completion, and ops-watchdog flags a .partial stalled >10m). 7200s
-# leaves headroom for a busy day while still bounding a genuinely hung
-# request; worst case an 18:30 ET start still ends long before the next
-# trading day.
-TimeoutStartSec=7200s
+# 1.1s pacing sleep PLUS ~1.5s/request IBKR latency ~= 2.6s per chunk
+# measured on the VM, i.e. only ~380 ticks/s of wall-clock throughput.
+# The earlier 1-2h fleet estimate was wrong: it was measured on the
+# 2026-12-10 run whose files were silently TRUNCATED at busy seconds
+# (MSFT ends 09:30:00, QQQ 09:30:02, NVDA 08:32 ET — the >1000-tick-second
+# bug fixed 2026-12-11, #219/#220). First full run (2026-12-11): IWM
+# completed 225,871 ticks in 9m10s, then NVDA alone paged 2,511,139
+# ticks in the remaining ~1h51m (still only through 15:15 ET) when the
+# old 7200s cap SIGTERMed it — 7200s at ~380 ticks/s budgets only
+# ~2.7M ticks fleet-wide, and NVDA alone exceeds that. The harvester
+# streams to a .partial renamed only on verified completion and a
+# same-date rerun resumes it, and ops-watchdog flags a .partial
+# stalled >10m, so a genuinely hung request still surfaces fast.
+# 43200s (12h) budgets ~16M ticks and still bounds the run: latest
+# start 18:35 ET (18:30 timer + 300s randomized delay) + 12h ends
+# 06:35 ET, before the 08:35 gateway start. If a full fleet day ever
+# exceeds this, the .partial resumes next run instead of restarting.
+TimeoutStartSec=43200s
 MemoryMax=1G
 CPUQuota=50%
 

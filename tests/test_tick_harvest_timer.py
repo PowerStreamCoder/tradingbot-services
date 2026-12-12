@@ -32,11 +32,17 @@ def test_service_uses_reserved_client_id_and_tools_path():
 
 
 def test_service_timeout_allows_full_fleet_harvest():
-    # Regression (2026-12-10): the first VM run was SIGTERMed at the old
-    # 1800s cap (Result=timeout) after writing only 5 of 7 symbols.
-    # Measured throughput is ~2.45s per 1000-tick chunk (1.1s pacing sleep
-    # + IBKR latency) across 7 symbols, so a full day needs 1-2h.
-    assert "TimeoutStartSec=7200s" in SERVICE
+    # Regression (2026-12-10, re-regressed 2026-12-11): the first VM run
+    # was SIGTERMed at the old 1800s cap; the bump to 7200s was sized
+    # from that run's files, which the 2026-12-11 busy-second fix (#219)
+    # proved were silently truncated at >1000-tick seconds. First FULL
+    # run (2026-12-11): IWM 225,871 ticks in 9m10s, then NVDA alone
+    # 2,511,139 ticks in ~1h51m (through 15:15 ET only) when 7200s
+    # SIGTERMed it. Measured throughput ~380 ticks/s (2.6s per 1000-tick
+    # chunk), so 7200s budgets ~2.7M ticks fleet-wide. 43200s (12h)
+    # budgets ~16M ticks and a latest 18:35 ET start still ends 06:35 ET,
+    # before the 08:35 gateway start.
+    assert "TimeoutStartSec=43200s" in SERVICE
     # Progress must reach the journal: block-buffered stdout lost every
     # [HARVEST] line when the 2026-12-10 run was killed.
     assert "Environment=PYTHONUNBUFFERED=1" in SERVICE

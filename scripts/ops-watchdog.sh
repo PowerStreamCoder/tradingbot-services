@@ -15,7 +15,7 @@
 #   2b. Audit verdict quality — two inconclusive audits in a row, or an alert
 #      dispatch failure, neither of which fails the systemd unit (#155 AUD-014).
 #   2c. Tick-harvest stall — a hung reqHistoricalTicks freezes the harvester's
-#      .partial mtime while the unit stays "active" for up to its 7200s timeout.
+#      .partial mtime while the unit stays "active" for up to its 43200s timeout.
 #   3. Swap saturation — health-check.sh watches available RAM %; sustained swap
 #      is a distinct early-OOM signal (350 MB seen in the audit).
 #   4. Ownership drift — data/config dirs becoming root-owned, which breaks the
@@ -460,7 +460,7 @@ fi
 # per chunk) and renames it to .csv only when paging completes and a
 # completeness probe passes. Normal paging advances the .partial mtime every
 # ~2.5s; a hung reqHistoricalTicks call (per-request calls have no timeout)
-# freezes it while the unit stays "active" until systemd's 7200s
+# freezes it while the unit stays "active" until systemd's 43200s
 # TimeoutStartSec fires. The watchdog runs every 15m, so flagging a .partial
 # unwritten for TICK_HARVEST_STALL_MIN while the service is active surfaces a
 # hang well inside that budget. systemctl absent (dev boxes): no alert (§2).
@@ -485,7 +485,7 @@ if command -v systemctl >/dev/null 2>&1; then
                 if [ "$age_min" -gt "$TICK_HARVEST_STALL_MIN" ]; then
                     report 1 "tick-harvest-stall:$partial_name" high \
                         "IBKR tick harvest stalled: $partial_name (${age_min}m without progress)" \
-                        "Tick harvest partial '$partial' has not been written for ${age_min} minutes (limit ${TICK_HARVEST_STALL_MIN}m) while tick-harvest.service is active — a reqHistoricalTicks call is likely hung (per-request calls have no timeout; systemd would otherwise only kill the unit at its 7200s TimeoutStartSec). Ticks paged so far are preserved in the .partial. Remediation: journalctl -u tick-harvest.service --since '-30 min' --no-pager; if hung, sudo systemctl restart tick-harvest.service (the interrupted symbol re-harvests on the next run; no final .csv exists for it)."
+                        "Tick harvest partial '$partial' has not been written for ${age_min} minutes (limit ${TICK_HARVEST_STALL_MIN}m) while tick-harvest.service is active — a reqHistoricalTicks call is likely hung (per-request calls have no timeout; systemd would otherwise only kill the unit at its 43200s TimeoutStartSec). Ticks paged so far are preserved in the .partial. Remediation: journalctl -u tick-harvest.service --since '-30 min' --no-pager; if hung, sudo systemctl restart tick-harvest.service (the interrupted symbol resumes from its .partial on a same-date rerun; no final .csv exists for it yet)."
                 else
                     report 0 "tick-harvest-stall:$partial_name" high "IBKR tick harvest stalled: $partial_name" ""
                 fi
