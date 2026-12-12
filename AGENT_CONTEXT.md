@@ -13,7 +13,9 @@ Two distinct modes — do not conflate them:
   **No fixed hold floor or minimum holding period** — the former 7–14 day / ≥168h
   median-hold rule was retired 2026-11-22 (bots#502): measured median stock hold is
   ~21–22h, so this is an assignment-tolerant, short-hold strategy with a small option
-  overlay (calls ≤14 DTE bought back on stock exit or held to expiry/assignment),
+  overlay (**1-DTE calls fleet-wide, both modes: no buy-to-close on ordinary stock
+  exits — exits defer to call expiry, ITM expiry assigns at the strike**; hard stops /
+  emergency exits and a negative combined-profit check still BTC + sell immediately),
   **not** a 7–14 day theta-harvesting strategy. Success = net premium yield/retention,
   assignment/roll churn, and risk-adjusted return/max-DD vs same-symbol buy-and-hold.
   The stock hold is core-capped at 144h (`exit_policy.py`) — a ceiling, not a floor.
