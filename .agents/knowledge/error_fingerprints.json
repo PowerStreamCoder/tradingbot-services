@@ -1,6 +1,61 @@
 {
-  "version": "1.6.0",
+  "version": "1.8.0",
   "fingerprints": [
+    {
+      "id": "ERR_TRAILING_STOP_BELOW_BREAK_EVEN",
+      "patterns": [
+        "trailing stop below entry after break-even lock",
+        "break_even_locked",
+        "trailing_stop_price",
+        "giveback_shield_at_loss"
+      ],
+      "symptom": "A profit-protection trailing stop remains below entry or is recomputed below entry after the position has locked break-even, allowing its own exit threshold to represent a loss.",
+      "affected_files": [
+        "trading/trailing_stop.py",
+        "trading/strategies/sma_crossover_trader.py",
+        "tests/test_trailing_stop.py",
+        "tests/test_sma_coverage.py"
+      ],
+      "root_cause": "TrailingStopState did not carry the position card's break_even_locked state, and TrailingStopManager calculated its trail from peak minus ATR/percentage distance without enforcing entry as a floor (LONG) or ceiling (SHORT).",
+      "resolution": "Synchronize break_even_locked into trailing-stop state, persist it, clamp the trail at entry on every update/rebase, and immediately ratchet the active trail when the strategy locks break-even.",
+      "verification_cmd": "python3 -m pytest --no-cov tests/test_trailing_stop.py tests/test_sma_coverage.py -q"
+    },
+    {
+      "id": "ERR_EXIT_HANDLER_REMAINING_QTY_UPSCALE",
+      "patterns": [
+        "entry_exit_qty_mismatch",
+        "Upward exit scaling likely liquidated sibling shares",
+        "remaining_quantity",
+        "Verify UnifiedExitHandler never scales exit quantity upward"
+      ],
+      "symptom": "Either (a) the Trade Log Auditor raises entry_exit_qty_mismatch for pre-#621 partial entry fills where entries recorded only the first fill, or (b) UnifiedExitHandler._validate_position scales a reduced bucket.remaining_quantity (< bucket.quantity) back up toward IBKR's symbol total when a sibling bucket holds shares.",
+      "affected_files": [
+        "trading/exit_handler.py",
+        "tests/test_exit_handler_coverage.py"
+      ],
+      "root_cause": "UnifiedExitHandler._validate_position built ExecutionRequest and checked actual_ibkr_qty >= requested_qty using bucket.quantity instead of bucket.remaining_quantity (when positive). If remaining_quantity had been reduced below bucket.quantity (e.g. partial exit or prior clamp) while a sibling bucket held shares making remaining_quantity < ibkr_qty < bucket.quantity, the guard failed to trigger and overwrote bucket.remaining_quantity upward to ibkr_qty.",
+      "resolution": "Validate and guard against bucket.remaining_quantity when positive (falling back to bucket.quantity otherwise) in UnifiedExitHandler._validate_position so downward-only clamping can never raise remaining_quantity toward IBKR's symbol total. Added regression test_quantity_mismatch_never_scales_up_above_remaining_qty.",
+      "verification_cmd": "python3 -m pytest --no-cov tests/test_exit_handler_coverage.py -k test_quantity_mismatch_never_scales_up -q"
+    },
+    {
+      "id": "ERR_AUDITOR_FALSE_SLIPPAGE_INDUCED_STOP",
+      "patterns": [
+        "slippage_induced_stop",
+        "Slippage-induced stop exit",
+        "adverse entry slippage exceeded the underlying reference price move"
+      ],
+      "symptom": "The Trade Log Auditor pages a stop/shield loss as slippage-induced even though the recorded entry reference may be the strategy signal price or the ask rather than a valid execution benchmark.",
+      "affected_files": [
+        "trading/execution_manager.py",
+        "trading/base.py",
+        "trading/dashboard.py",
+        "tradingbot-tools/auditor/detectors.py",
+        "tradingbot-tools/auditor/collectors.py"
+      ],
+      "root_cause": "The bot persisted signal/request reference prices as slippage bases. For a short entry, a SELL fill near the bid/midpoint compared against the ask appears adverse by roughly half the spread. The detector also allowed any small difference to trigger the fast-stop path without applying its configured minimum threshold.",
+      "resolution": "Capture bid/ask and midpoint at order submission for both legs, persist them separately from signal references, and classify slippage-induced stops only from coherent single-order real-time quote benchmarks. Apply the configured minimum shortfall to both fast and non-fast paths; treat legacy trades without those benchmarks as inconclusive.",
+      "verification_cmd": "python3 -m pytest --no-cov tests/test_374_order_quality_attribution.py tests/test_slippage_telemetry_5_2.py tests/test_dashboard_coverage.py -q"
+    },
     {
       "id": "ERR_AUDITOR_HISTORICAL_BROKER_MISSING_FILL",
       "patterns": [
@@ -215,7 +270,7 @@
         "forked from global",
         "per-regime"
       ],
-      "symptom": "Feedback engine logs '\u270f\ufe0f peak_giveback_min_r[REGIME]: X \u2192 Y (forked from global)' but adaptive_pnl.effective_thresholds stays {} and the global scalar never changes.",
+      "symptom": "Feedback engine logs '✏️ peak_giveback_min_r[REGIME]: X → Y (forked from global)' but adaptive_pnl.effective_thresholds stays {} and the global scalar never changes.",
       "affected_files": [
         "trading/adaptive_feedback_engine.py",
         "trading/adaptive_pnl_agent.py",
@@ -336,7 +391,7 @@
       "id": "ERR_WATCHDOG_DELAYED_FEED_EARLY_TERMINATE",
       "patterns": [
         "No current event loop in thread 'Thread-13 (_heartbeat_loop)'. Terminating for supervisor restart",
-        "[WATCHDOG] \u26a0\ufe0f  No bar data for",
+        "[WATCHDOG] ⚠️  No bar data for",
         "Terminating for supervisor restart..."
       ],
       "symptom": "At market open (09:42 ET), all trading bots crash simultaneously and trigger critical down alert emails to the operator.",
@@ -446,7 +501,7 @@
         "Failed to close bucket",
         "Failed to execute tick-queued exit for bucket"
       ],
-      "symptom": "Journalctl or log files print red errors '\u274c [Exit] Failed to close bucket N via handler' and 'Exit failed via handler' even though the exit order was placed, filled normally in IBKR moments later, and trade logged to dashboard.",
+      "symptom": "Journalctl or log files print red errors '❌ [Exit] Failed to close bucket N via handler' and 'Exit failed via handler' even though the exit order was placed, filled normally in IBKR moments later, and trade logged to dashboard.",
       "affected_files": [
         "trading/exit_handler.py",
         "trading/strategies/sma_crossover_trader.py"
@@ -553,6 +608,110 @@
       "root_cause": "The only pre-close guard was the Friday/early-close weekend guard (#493/B6), which fires only on the last session before a closure and decides carry with a profit cushion (friday_gap_cushion_r), not with gap-vs-stop-width. Every other session had no entry cut-off and no carry test, so a late entry or an open position could be held through an overnight gap the stop could not contain. Paper also ran delayed market data, so a close decision was priced from a 15-minute-old quote.",
       "resolution": "Added a generic pre-close rule: entries stop 60 minutes before the official close (13:00 ET early close; config floor 48 minutes). An open position is carried only when its per-symbol median absolute overnight gap (cached RTH hourly bars) is <= 0.75 x the effective stop width; insufficient history, a stale tick, delayed/frozen market data, or a gap above the ceiling flattens before the close. Covered-call buckets defer the stock leg to preserve the call->stock invariant. Decisions use eval_dt_et and expose _overnight_guard telemetry.",
       "verification_cmd": "python3 -m pytest tests/test_overnight_hold_guard.py tests/test_friday_weekend_guard.py -q --no-cov"
+    },
+    {
+      "id": "ERR_STALE_ENTRY_TIME_SYNC_FILL",
+      "patterns": [
+        "Stale entry timestamp vs execution claim",
+        "entry_time precedes execution claim",
+        "bucket.entry_time with actual execution/fill time",
+        "hold-duration and time-decay checks"
+      ],
+      "symptom": "The auditor reports an entry_time more than 600 seconds before claimed_at, e.g. INSW trade INSW_20261203_101033_1 has entry_time 2026-12-02T11:45:00-05:00 and claimed_at 2026-12-02T17:04:33.269708+00:00 (1,173 seconds apart).",
+      "affected_files": [
+        "trading/base.py",
+        "tests/test_base_coverage.py"
+      ],
+      "root_cause": "The synchronous entry path assigned the request/signal timestamp directly to bucket.entry_time even though ExecutionResult already carried execution_time. BasePaperTrader._place_order_via_execution_manager converted the result into a two-element OrderExecutionResult tuple and discarded execution_time, so the timestamp was unavailable when the bucket and Firestore entry were stamped.",
+      "resolution": "Preserve ExecutionResult.execution_time as an attribute on OrderExecutionResult and, on successful synchronous fills, use its ET-normalized value for bucket.entry_time, the Firestore entries record, and local trade event. Continue using the broker execution callback timestamp for async fills; preserve request time only for legacy results that have no execution_time.",
+      "verification_cmd": "python3 -m pytest --no-cov tests/test_base_coverage.py -q && python3 -m pytest --no-cov tests/test_peak_giveback_and_time_decay_fixes.py tests/test_602_partial_fill_bookkeeping.py tests/test_issue_528_opportunity_engine.py -q"
+    },
+    {
+      "id": "FUNNEL_REGIME_MISMATCH",
+      "category": "entry_funnel",
+      "gate": "RegimeFilter",
+      "reason_code": "REGIME_MISMATCH",
+      "patterns": [
+        "RegimeFilter blocked",
+        "regime opposes signal direction",
+        "REGIME_MISMATCH",
+        "BEAR regime blocks LONG",
+        "neutral entry gated"
+      ],
+      "symptom": "A valid SMA5/SMA20 crossover produces no entry because RegimeFilter rejected it: the live regime opposes the signal direction (e.g. BEAR vs LONG), or a NEUTRAL regime failed the configured neutral_entry_mode live checks (SMA200 / slope / crossover confirmation).",
+      "affected_files": [
+        "trading/entry_filters.py",
+        "trading/strategies/sma_crossover_trader.py"
+      ],
+      "root_cause": "Not a code fault by default: this is the expected funnel drop when regime and direction disagree. It becomes a bug when the active neutral_entry_mode or the adaptive neutral threshold is mis-set for the running cc_mode/intent, silently suppressing entries the operator expected (Issue #384 entry-funnel sparsity).",
+      "resolution": "Query the structured rejection event (gate=RegimeFilter, reason_code=REGIME_MISMATCH) in entry_telemetry to confirm the regime/direction/threshold snapshot at rejection. If the neutral threshold is the cause, verify AdaptiveEntryAgent output vs config (see CONFLICT_CC_MODE_VS_INTENT). If genuinely regime-opposed, no action: the gate is working.",
+      "verification_cmd": "python3 -m pytest --no-cov tests/test_373_entry_regime_fast_path.py tests/test_entry_funnel_and_expiration.py -q"
+    },
+    {
+      "id": "FUNNEL_MTF_BELOW_THRESHOLD",
+      "category": "entry_funnel",
+      "gate": "MultiTimeframeFilter",
+      "reason_code": "MTF_BELOW_THRESHOLD",
+      "patterns": [
+        "MultiTimeframeFilter blocked",
+        "MTF_BELOW_THRESHOLD",
+        "15-min momentum below",
+        "mtf confirmation failed",
+        "neutral_threshold not met"
+      ],
+      "symptom": "Crossover signal passes RegimeFilter but MultiTimeframeFilter rejects it: 15-minute momentum confirmation is below the active threshold (0.60 BULL/BEAR, 0.80 NEUTRAL, minus any orchestrator relaxation).",
+      "affected_files": [
+        "trading/entry_filters.py",
+        "trading/adaptive_entry_agent.py",
+        "trading/agent_orchestrator.py"
+      ],
+      "root_cause": "The effective MTF threshold is the product of three authorities: the static per-regime default, the AdaptiveEntryAgent ATR/ADX scaling, and the AgentOrchestrator intent relaxation (OVERRIDES edge). When these disagree, the gate can enforce a threshold higher than the operator intends — the dominant contributor to the 93-94% funnel drop (Issue #384).",
+      "resolution": "Read the structured rejection event (gate=MultiTimeframeFilter, reason_code=MTF_BELOW_THRESHOLD) including the threshold-used and the three contributing values. Trace authority via the OVERRIDES edges (AgentOrchestrator -> AdaptiveEntryAgent). Confirm cc_mode/intent are consistent (CONFLICT_CC_MODE_VS_INTENT) before changing any threshold.",
+      "verification_cmd": "python3 -m pytest --no-cov tests/test_issue_494_c3_mtf_threshold_authority.py tests/test_entry_funnel_and_expiration.py -q",
+      "status": "retired",
+      "retired_reason": "The MultiTimeframeFilter veto and its adaptive threshold subsystem were removed from the entry chain in bots #528 (2026-12-09); entries are now gated by the RegimeFilter and quality-tuned via the shadow Opportunity Engine. Retained for historical incident diagnosis.",
+      "retired_date": "2026-12-09"
+    },
+    {
+      "id": "FUNNEL_MIN_EDGE_UNMET",
+      "category": "entry_funnel",
+      "gate": "MinEdgeFilter",
+      "reason_code": "MIN_EDGE_UNMET",
+      "patterns": [
+        "MinEdgeFilter blocked",
+        "MIN_EDGE_UNMET",
+        "expected edge below round-trip cost",
+        "spread plus commission exceeds edge"
+      ],
+      "symptom": "Signal passes regime and MTF gates but MinEdgeFilter rejects it: the expected round-trip edge is below the estimated bid-ask spread plus commission/slippage for the current ATR.",
+      "affected_files": [
+        "trading/entry_filters.py"
+      ],
+      "root_cause": "Opt-in cost gate. Expected funnel drop in low-volatility / wide-spread conditions. Becomes a bug only if ATR is read as 0 (legacy never-set attribute) so the edge estimate collapses and every signal is rejected.",
+      "resolution": "Confirm FilterContext.atr is populated from the trader's live ATR (not the legacy 0 default). Inspect the structured rejection event (gate=MinEdgeFilter, reason_code=MIN_EDGE_UNMET) for the edge vs cost values. If ATR is 0, fix the ATR wiring into FilterContext; otherwise the gate is correctly suppressing negative-expectancy entries.",
+      "verification_cmd": "python3 -m pytest --no-cov tests/test_entry_funnel_and_expiration.py -q",
+      "status": "retired",
+      "retired_reason": "The MinEdgeFilter opt-in cost gate was removed from the entry chain in bots #528 (2026-12-09) and its config keys purged; expected-move gating now lives with the shadow Opportunity Engine / allocator path. Retained for historical incident diagnosis.",
+      "retired_date": "2026-12-09"
+    },
+    {
+      "id": "ERR_OPTION_STRIKE_NOT_IN_EXPIRY",
+      "patterns": [
+        "Error 200, reqId",
+        "No security definition has been found for the request",
+        "Unknown contract: Option(",
+        "get_option_quote called with unqualified contract (no conId)",
+        "vol surface incomplete (iv30/iv60 missing)"
+      ],
+      "symptom": "Covered-call stack logs repeated IBKR Error 200 'No security definition' for option contracts, then 'get_option_quote called with unqualified contract (no conId) - returning empty quote', and the #533 posture reports 'vol surface incomplete (iv30/iv60 missing): scalar IV/HV posture retained'. Strikes named in the errors look plausible (e.g. IWM 272.5, NVDA 131/132/133) yet do not exist for the expiration being traded.",
+      "affected_files": [
+        "trading/options_broker.py",
+        "trading/options_manager.py",
+        "tests/test_option_expiry_strike_resolution.py"
+      ],
+      "root_cause": "reqSecDefOptParams returns the union of strikes across every expiration of a trading class, and increments differ by expiry (IWM weeklies list $1 strikes; IWM Feb-2027 and NVDA 2027 expiries list only $5 strikes). get_option_chain() returned that union as if it belonged to the single selected expiration, so contracts were built from strikes the expiry does not list. Qualification fails for those strikes, yet the caller still quoted them, producing Error 200 and an empty quote. When the spot-nearest union strikes were all unlisted (NVDA 30d/60d), the tenor yielded no quote at all and iv30/iv60 stayed missing.",
+      "resolution": "Resolve strikes per expiration before quoting or ordering: OptionBroker._qualify_strikes()/qualified_strikes() batch-qualify a bounded strike window and keep only contracts IBKR confirms (conId). sample_volatility_surface() quotes only qualified strike/expiry pairs, find_optimal_strike() walks up to 3 nearest alternative expirations when the preferred strikes are not listed, and find_put_strike_for_expiration() does the same for puts. Build contracts with the chain's tradingClass/multiplier/exchange. Note: these errors alone do not block a covered call - check the profit-cushion / delta gates for the actual decision.",
+      "verification_cmd": "python3 -m pytest tests/test_option_expiry_strike_resolution.py tests/test_options_broker_coverage.py tests/test_issue533_vol_surface.py -q --no-cov"
     }
   ]
 }
