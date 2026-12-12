@@ -58,9 +58,17 @@ HYGIENE_DIRS="${HYGIENE_DIRS:-$HOME/tradingbots $HOME/tradingbot-config}"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups}"
 
 LOCK_MAX_AGE_MIN="${LOCK_MAX_AGE_MIN:-60}"
-# Persistent multi-process flock IPC locks (empty, unheld between brief critical
-# sections) must never be unlinked or flagged as stale (#562).
-PERSISTENT_IPC_LOCKS="${PERSISTENT_IPC_LOCKS:-tradingbot_portfolio_state.json.lock}"
+# Persistent flock locks that must never be unlinked or flagged as stale:
+#  - tradingbot_portfolio_state.json.lock (#562: empty, unheld between brief
+#    critical sections)
+#  - learning_analysis.lock / async_backtests.lock (bots #702: the scripts
+#    write their PID, flock, and intentionally do not unlink on exit — removing
+#    the file while another process is about to flock a fresh inode breaks
+#    mutual exclusion. A leftover file with a dead PID is therefore the normal
+#    residue of a SUCCESSFUL run and never blocks the next one. A hung learning
+#    main is bounded by TimeoutStartSec=300s in learning-analysis.service, and
+#    a missed run is caught by the dead-man's snitch in §2 below.)
+PERSISTENT_IPC_LOCKS="${PERSISTENT_IPC_LOCKS:-tradingbot_portfolio_state.json.lock learning_analysis.lock async_backtests.lock}"
 SWAP_WARN_MB="${SWAP_WARN_MB:-1000}"
 BACKUP_MAX_GB="${BACKUP_MAX_GB:-5}"
 BACKUP_MAX_AGE_DAYS="${BACKUP_MAX_AGE_DAYS:-30}"
