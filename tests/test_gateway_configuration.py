@@ -921,6 +921,64 @@ class TestWatchdogAuditVerdict(unittest.TestCase):
         finally:
             shutil.rmtree(td, ignore_errors=True)
 
+    def test_learning_flock_locks_not_cleaned_or_paged(self):
+        """bots#702: learning_analysis.lock / async_backtests.lock are flock
+        pidfiles whose scripts intentionally do not unlink on exit, so a
+        >60m-old file with a dead PID is the residue of a successful run. It
+        must be preserved and never paged as a stale lock (2026-12-12 incident:
+        nightly run exited 0 in 5s, watchdog still paged critical at +73m).
+        """
+        import tempfile
+        import shutil
+        import time as time_mod
+
+        td = tempfile.mkdtemp(prefix="watchdog_learning_lock_")
+        try:
+            logs_dir = os.path.join(td, "logs")
+            lock_dir = os.path.join(td, "locks")
+            reports_dir = os.path.join(td, "reports")
+            os.makedirs(os.path.join(logs_dir, "health-state"), exist_ok=True)
+            os.makedirs(lock_dir, exist_ok=True)
+            os.makedirs(reports_dir, exist_ok=True)
+
+            learning_locks = []
+            for name in ("learning_analysis.lock", "async_backtests.lock"):
+                path = os.path.join(lock_dir, name)
+                with open(path, "w") as f:
+                    # Dead PID + start timestamp, exactly as a finished run leaves it
+                    f.write("999999\n2026-12-12T04:03:22+00:00\n")
+                learning_locks.append(path)
+            job_lock = os.path.join(lock_dir, "trade_log_auditor.lock")
+            open(job_lock, "w").close()
+            old_ts = time_mod.time() - 7200  # 2h old, past LOCK_MAX_AGE_MIN=60
+            for path in learning_locks + [job_lock]:
+                os.utime(path, (old_ts, old_ts))
+
+            env = os.environ.copy()
+            env.update({
+                "OPS_WATCHDOG_LOG_DIR": logs_dir,
+                "LOCK_SCAN_DIR": lock_dir,
+                "AUDITOR_REPORTS_DIR": reports_dir,
+                "OPS_WATCHDOG_DRY_RUN": "1",
+                "PYTHON_BIN": "python3",
+            })
+            res = subprocess.run(["bash", self.watchdog_script], env=env,
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            # Learning flock locks are preserved and unflagged
+            for path in learning_locks:
+                self.assertTrue(os.path.exists(path), path)
+                self.assertFalse(os.path.exists(os.path.join(
+                    logs_dir, "health-state",
+                    "stale-lock:" + os.path.basename(path),
+                )))
+            # One-shot job lock without PID is still flagged/handled
+            self.assertTrue(os.path.exists(os.path.join(
+                logs_dir, "health-state", "stale-lock:trade_log_auditor.lock"
+            )))
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
     def test_sentinel_timer_deploy_check_requires_environment_file_format(self):
         """A bare token silently 401s; gate timer enablement on KEY=VALUE."""
         workflow = os.path.join(
