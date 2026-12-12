@@ -760,7 +760,7 @@ fi
 
     def test_ops_watchdog_detects_tick_harvest_stall(self):
         """A hung reqHistoricalTicks must page within one watchdog cycle,
-        not at systemd's 7200s TimeoutStartSec. The harvester streams to a
+        not at systemd's 43200s TimeoutStartSec. The harvester streams to a
         flushed-per-chunk .partial, so a frozen .partial mtime while
         tick-harvest.service is active is the stall signal."""
         with open(self.watchdog_script, "r") as f:
