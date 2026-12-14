@@ -40,6 +40,8 @@ LOG_FILE="$LOG_DIR/health-check.log"
 STATE_DIR="$LOG_DIR/health-state"
 mkdir -p "$STATE_DIR"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MANAGE_GATEWAYS="${MANAGE_GATEWAYS:-$SCRIPT_DIR/manage-gateways.sh}"
 PYTHON_BIN="${PYTHON_BIN:-/home/i030983/venv311/bin/python3}"
 NOTIFY_CLI="${NOTIFY_CLI:-/home/i030983/tradingbots/services/notify_alert.py}"
 IB_PORT="${IB_PORT:-4002}"
@@ -47,6 +49,10 @@ IB_PAPER_PORT="${IB_PAPER_PORT:-$IB_PORT}"
 IB_LIVE_PORT="${IB_LIVE_PORT:-4001}"
 CHECK_LIVE_GATEWAY="${CHECK_LIVE_GATEWAY:-auto}"
 LIVE_GATEWAY_MARKET_HOURS_ONLY="${LIVE_GATEWAY_MARKET_HOURS_ONLY:-1}"
+LIVE_GATEWAY_2FA_MAX_ATTEMPTS="${LIVE_GATEWAY_2FA_MAX_ATTEMPTS:-10}"
+case "$LIVE_GATEWAY_2FA_MAX_ATTEMPTS" in
+    ''|*[!0-9]*) LIVE_GATEWAY_2FA_MAX_ATTEMPTS=10 ;;
+esac
 GATEWAY_MEM_WARN_PCT="${GATEWAY_MEM_WARN_PCT:-80}"
 GATEWAY_MEM_CRIT_PCT="${GATEWAY_MEM_CRIT_PCT:-90}"
 # Consecutive 5-minute samples at/above the warn threshold before the
@@ -225,6 +231,60 @@ check_gateway_memory() {
     fi
 }
 
+# Count consecutive unapproved IB Key 2FA prompts in the live gateway container
+# since its current start or the last completed login (whichever is newer).
+live_gateway_unapproved_2fa_attempts() {
+    local container="${1:-ib-gateway-live}"
+    local started_at
+    started_at=$(docker inspect -f '{{.State.StartedAt}}' "$container" 2>/dev/null | head -n 1 || true)
+    {
+        if [ -n "$started_at" ]; then
+            docker logs --since "$started_at" "$container" 2>&1 || true
+        else
+            docker logs "$container" 2>&1 || true
+        fi
+    } | awk '
+        /IBC: Login has completed/ { attempts = 0; next }
+        /IBC: Second Factor Authentication initiated/ { attempts++ }
+        END { print attempts + 0 }
+    '
+}
+
+# Stop ib-gateway-live after LIVE_GATEWAY_2FA_MAX_ATTEMPTS consecutive
+# unapproved 2FA prompts (runs 24/7 so Sunday cold restarts cannot loop forever).
+check_live_gateway_2fa_limit() {
+    local container="${1:-ib-gateway-live}"
+    local max_attempts="${LIVE_GATEWAY_2FA_MAX_ATTEMPTS:-10}"
+    if [ "$max_attempts" -le 0 ]; then
+        return 0
+    fi
+    if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$container"; then
+        return 0
+    fi
+
+    local attempts
+    attempts=$(live_gateway_unapproved_2fa_attempts "$container")
+    case "$attempts" in
+        ''|*[!0-9]*) attempts=0 ;;
+    esac
+
+    if [ "$attempts" -ge "$max_attempts" ]; then
+        if [ "${HEALTH_CHECK_DRY_RUN:-0}" = "1" ]; then
+            log "DRY-RUN: would stop $container after ${attempts}/${max_attempts} unapproved 2FA attempts"
+        elif [ -x "$MANAGE_GATEWAYS" ] && [ "$container" = "ib-gateway-live" ]; then
+            "$MANAGE_GATEWAYS" stop-live >> "$LOG_FILE" 2>&1 || docker stop "$container" >> "$LOG_FILE" 2>&1 || true
+        else
+            docker stop "$container" >> "$LOG_FILE" 2>&1 || true
+        fi
+        report 1 ib-gateway-live-2fa-limit high \
+            "IB Gateway Live stopped after ${attempts} unapproved 2FA attempts" \
+            "Stopped '${container}' after ${attempts} consecutive IB Key 2FA prompts (limit ${max_attempts}) without login completion to avoid IBKR rate limiting. It will start again at the next pre-open window (or run scripts/manage-gateways.sh start-live)."
+    elif [ "$attempts" -eq 0 ]; then
+        report 0 ib-gateway-live-2fa-limit high \
+            "IB Gateway Live stopped after unapproved 2FA attempts" ""
+    fi
+}
+
 # Check if current time is within US regular live trading window (Mon-Fri 09:00 - 17:00 ET).
 # Off-hours gateway shutdowns (e.g. IBKR nightly reset ~00:00-01:00 UTC) are expected.
 is_live_trading_window() {
@@ -311,6 +371,8 @@ if [ "$should_check_live" -eq 1 ]; then
             check_gateway_memory ib-gateway-live Live ib-gateway-live
         fi
     fi
+
+    check_live_gateway_2fa_limit ib-gateway-live
 fi
 
 # 4. Core background services -------------------------------------------------
