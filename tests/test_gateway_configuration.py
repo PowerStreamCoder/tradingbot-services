@@ -775,6 +775,112 @@ fi
         # .partial is renamed away on completion.
         self.assertIn('report 0 "tick-harvest-stall:$partial_name" high', content)
 
+    def test_health_check_2fa_limit_stops_after_ten_unapproved_attempts(self):
+        """health-check.sh stops ib-gateway-live after 10 consecutive unapproved 2FA prompts."""
+        import shlex
+        import tempfile
+
+        with open(self.health_script, "r") as f:
+            content = f.read()
+
+        self.assertIn("LIVE_GATEWAY_2FA_MAX_ATTEMPTS", content)
+        # Must run outside is_live_trading_window so Sunday cold-restart retries are capped.
+        self.assertGreater(
+            content.index("check_live_gateway_2fa_limit ib-gateway-live"),
+            content.index("skipping live gateway checks"),
+        )
+
+        def extract(name):
+            start = content.index(f"{name}() {{")
+            end = content.index("\n}", start) + 2
+            return content[start:end]
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = os.path.join(td, "health-state")
+            os.makedirs(state_dir)
+            calls_file = os.path.join(td, "notify-calls.txt")
+            stop_calls = os.path.join(td, "stop-calls.txt")
+            mock_logs = os.path.join(td, "docker-logs.txt")
+            fake_manage = os.path.join(td, "manage-gateways.sh")
+            with open(fake_manage, "w") as f:
+                f.write(
+                    f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {shlex.quote(stop_calls)}\n"
+                )
+            os.chmod(fake_manage, 0o755)
+
+            script = f"""
+            set -uo pipefail
+            STATE_DIR={shlex.quote(state_dir)}
+            ALERT_FILE={shlex.quote(os.path.join(td, "health-alerts.log"))}
+            LOG_FILE={shlex.quote(os.path.join(td, "health-check.log"))}
+            MANAGE_GATEWAYS={shlex.quote(fake_manage)}
+            LIVE_GATEWAY_2FA_MAX_ATTEMPTS=10
+            ALERTS=0
+            now() {{ printf 'test-time\\n'; }}
+            log() {{ printf '%s\\n' "$*" >> "$LOG_FILE"; }}
+            date() {{ printf '%s\\n' 100; }}
+            email_alert() {{ printf '%s|%s|%s\\n' "$1" "$3" "$4" >> {shlex.quote(calls_file)}; }}
+            docker() {{
+                case "$1" in
+                    ps) printf 'ib-gateway-live\\n' ;;
+                    inspect) printf '2026-12-20T13:00:00Z\\n' ;;
+                    logs) cat {shlex.quote(mock_logs)} ;;
+                esac
+            }}
+            {extract("report")}
+            {extract("live_gateway_unapproved_2fa_attempts")}
+            {extract("check_live_gateway_2fa_limit")}
+            check_live_gateway_2fa_limit ib-gateway-live
+            """
+
+            def run_case(log_lines, dry_run="0"):
+                with open(mock_logs, "w") as f:
+                    f.write("\n".join(log_lines) + "\n")
+                env = os.environ.copy()
+                env["HEALTH_CHECK_DRY_RUN"] = dry_run
+                res = subprocess.run(
+                    ["bash", "-c", script], env=env, capture_output=True, text=True
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+            # Case 1: 10 old prompts BEFORE Login has completed, then 9 new -> count=9 (<10), no stop.
+            run_case(
+                ["2026-12-19 08:00:00 IBC: Second Factor Authentication initiated"] * 10
+                + ["2026-12-19 09:00:00 IBC: Login has completed"]
+                + ["2026-12-20 08:00:00 IBC: Second Factor Authentication initiated"] * 9
+            )
+            self.assertFalse(os.path.exists(stop_calls))
+            self.assertFalse(os.path.exists(calls_file))
+
+            # Case 2: Dry-run at 10 consecutive prompts -> alerts, does NOT stop container.
+            run_case(
+                ["2026-12-20 08:00:00 IBC: Second Factor Authentication initiated"] * 10,
+                dry_run="1",
+            )
+            self.assertFalse(os.path.exists(stop_calls))
+            self.assertTrue(os.path.exists(calls_file))
+            os.remove(calls_file)
+            os.remove(os.path.join(state_dir, "ib-gateway-live-2fa-limit"))
+
+            # Case 3: Live run at 10 consecutive prompts -> stops container and alerts.
+            run_case(
+                ["2026-12-20 08:00:00 IBC: Second Factor Authentication initiated"] * 10,
+                dry_run="0",
+            )
+            with open(stop_calls) as f:
+                self.assertEqual(f.read().strip(), "stop-live")
+            with open(calls_file) as f:
+                self.assertIn("stopped after 10 unapproved 2FA attempts", f.read())
+
+            # Case 4: Subsequent login completion clears the marker.
+            run_case(
+                ["2026-12-20 08:00:00 IBC: Second Factor Authentication initiated"] * 10
+                + ["2026-12-20 10:15:00 IBC: Login has completed"]
+            )
+            self.assertFalse(
+                os.path.exists(os.path.join(state_dir, "ib-gateway-live-2fa-limit"))
+            )
+
 
 class TestWatchdogAuditVerdict(unittest.TestCase):
     """#155 AUD-014: silent audit verdicts must page within one watchdog cycle."""
