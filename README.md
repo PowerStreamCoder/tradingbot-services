@@ -246,6 +246,6 @@ Because service definitions require elevated `sudo` privileges and systemd daemo
 ## 🔗 Related Ecosystem Repositories
 
 - [tradingbot-bots](file:///Users/i030983/Library/CloudStorage/GoogleDrive-sudhirmakam@gmail.com/My%20Drive/TradingBots/tradingbot-bots/README.md): Bot application code and `bot_manager.py` runtime source.
-- [tradingbot-config](file:///Users/i030983/Library/CloudStorage/GoogleDrive-sudhirmakam@gmail.com/My%20Drive/TradingBots/tradingbot-config/README.md): Registry (`bots.json`) defining enabled symbols and trading profiles.
+- [tradingbot-config](https://github.com/PowerStreamCoder/tradingbot-config) (retired under #594 — canonical registry now lives in `tradingbot-bots/config/bots.json`; VM sync target dir unchanged): Registry (`bots.json`) defining enabled symbols and trading profiles.
 - [tradingbot-dashboard](file:///Users/i030983/Library/CloudStorage/GoogleDrive-sudhirmakam@gmail.com/My%20Drive/TradingBots/tradingbot-dashboard/README.md): Cloud Run dashboard and operator mode controls.
 - [tradingbot-documentation](file:///Users/i030983/Library/CloudStorage/GoogleDrive-sudhirmakam@gmail.com/My%20Drive/TradingBots/tradingbot-documentation/README.md): Architectural design documents, operational runbooks, and disaster recovery.
