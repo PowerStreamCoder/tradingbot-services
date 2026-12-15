@@ -75,7 +75,7 @@ All Python code (including the bot manager) lives in `tradingbot-bots/`.
 - Never read the entire repository unless explicitly required
 
 ## Architecture notes
-- This repo is infrastructure-only — Python logic is in `tradingbot-bots/`, config is in `tradingbot-config/`
+- This repo is infrastructure-only — Python logic is in `tradingbot-bots/`, config is in `tradingbot-bots/config/` (former `tradingbot-config` repo retired under #594)
 - `trading-bot-manager.service` has `Restart=no` — lifecycle is controlled by the timers, not auto-restart
 - `bot-control-api.service` has `Restart=always, RestartSec=10` — it should always be running
 - `stop_bots.sh` gives a 30-second window for bots to close open positions before hard kill
