@@ -434,12 +434,12 @@ class TestGatewayConfiguration(unittest.TestCase):
             self.assertNotIn("AUDITOR_CLIENT_ID_LIVE=" + bid, content)
 
     def test_trade_log_auditor_exit_semantics(self):
-        """#155 AUD-005: high findings fail; inconclusive and busy do not."""
+        """#155 AUD-005 + 2026-12-20: findings exit 5 (success); inconclusive/busy do not fail."""
         service_file = os.path.join(self.repo_root, "trade-log-auditor.service")
         with open(service_file, "r") as f:
             content = f.read()
 
-        self.assertIn("SuccessExitStatus=0 3 4", content)
+        self.assertIn("SuccessExitStatus=0 3 4 5", content)
         self.assertIn("critical/high findings", content)
         self.assertIn("LOCK_BUSY", content)
 

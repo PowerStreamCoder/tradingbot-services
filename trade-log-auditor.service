@@ -14,9 +14,13 @@ Wants=trading-bot-manager-stop.timer
 # Page the operator if this unit fails (issue #25). Findings themselves are
 # already emailed by the auditor's own notify stage (--send-alerts), so the alert
 # here is about the job breaking, not about what it found. SuccessExitStatus in
-# [Service] keeps exit 3 (INCONCLUSIVE) and exit 4 (LOCK_BUSY, benign overlap)
-# from marking the unit failed; exit 1 (critical/high findings OR an unhandled
-# crash) and exit 2 (usage/config error) still fire the alert.
+# [Service] keeps exit 3 (INCONCLUSIVE), exit 4 (LOCK_BUSY, benign overlap) and
+# exit 5 (completed audit WITH critical/high findings -- the auditor exits 5
+# for findings since 2026-12-20 instead of 1, so a successful audit that found
+# something no longer also marks the unit failed and pages a second time;
+# IWM 2026-12-18 unconfirmed_fill_trade) from marking the unit failed; exit 1
+# (execution error / unhandled crash) and exit 2 (usage/config error) still
+# fire the alert.
 OnFailure=service-failure-notifier@%n.service
 
 [Service]
@@ -24,10 +28,11 @@ Type=oneshot
 User=i030983
 Group=i030983
 
-# Exit 3 is INCONCLUSIVE and exit 4 is LOCK_BUSY: both are legitimate outcomes,
-# not failures. Declared here -- SuccessExitStatus is a [Service] directive, and
+# Exit 3 is INCONCLUSIVE, exit 4 is LOCK_BUSY and exit 5 is a completed audit
+# with critical/high findings: all legitimate outcomes, not job failures.
+# Declared here -- SuccessExitStatus is a [Service] directive, and
 # systemd silently ignores it in [Unit] (caught by `systemd-analyze verify`).
-SuccessExitStatus=0 3 4
+SuccessExitStatus=0 3 4 5
 
 # The auditor code lives in the tradingbot-tools repository and is deployed to this
 # path by that repo's own deploy-tools.yml (23:45 ET nightly, plus manual dispatch).
