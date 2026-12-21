@@ -74,14 +74,19 @@ if [ "$rc" -ne 0 ]; then
     exit "$rc"
 fi
 
-waited=0
-while [ "$waited" -lt "$READY_TIMEOUT" ]; do
+# Wall-clock deadline, not a slept-seconds counter: each gateway_ready()
+# probe can take ~10s+ against an unauthenticated gateway (the smoke
+# probe's connect timeout), so counting only sleep time stretched the
+# budget past the unit's TimeoutStartSec=420 and systemd killed the
+# starter with Result=timeout instead of this clean exit 1 (2026-12-14,
+# same defect as wait-for-live-gateway.sh).
+deadline_seconds=$(( $(date +%s) + READY_TIMEOUT ))
+while [ "$(date +%s)" -lt "$deadline_seconds" ]; do
     if gateway_ready; then
         echo "✅ Live gateway port ${PORT} is ready (authenticated session verified)."
         exit 0
     fi
     sleep 5
-    waited=$((waited + 5))
 done
 
 echo "❌ Live gateway port ${PORT} still not listening after ${READY_TIMEOUT}s."

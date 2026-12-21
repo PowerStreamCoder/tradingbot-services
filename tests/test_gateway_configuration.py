@@ -318,6 +318,23 @@ class TestGatewayConfiguration(unittest.TestCase):
             self.assertIn("live_gateway_authenticated", script_content)
             self.assertIn("smoke-test-live-gateway.py", script_content)
 
+    def test_gateway_wait_loops_use_wall_clock_deadline(self):
+        """Wait budgets must be wall-clock, or probe time outlives TimeoutStartSec.
+
+        Regression (2026-12-14): both loops counted only slept seconds
+        (``waited=$((waited + POLL_SECONDS))``) while each readiness probe
+        costs ~10s against an unauthenticated gateway, so the 300s gate
+        budget stretched past systemd's TimeoutStartSec=420 and the unit
+        died with Result=timeout before the script could exit 1 cleanly.
+        """
+        for name in ("start-live-gateway.sh", "wait-for-live-gateway.sh"):
+            path = os.path.join(self.repo_root, "scripts", name)
+            with open(path, "r") as f:
+                content = f.read()
+            self.assertIn("deadline_seconds", content, name)
+            self.assertIn("date +%s", content, name)
+            self.assertNotIn("waited=$((waited +", content, name)
+
     def test_health_check_live_window_opens_before_fleet_start(self):
         """A dead :4001 must alert before 08:51 ET, not at 09:00 ET."""
         with open(self.health_script, "r") as f:
