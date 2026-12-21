@@ -49,8 +49,8 @@ All Python code (including the bot manager) lives in `tradingbot-bots/`.
 - `stop_bots.sh` — Graceful shutdown script (30s timeout for position cleanup)
 
 ## Important commands
-- Deploy (install/update service files on VM): copy files to `/etc/systemd/system/` then `systemctl daemon-reload`
-- **Do NOT trigger the VM deploy manually.** The services deploy reloads systemd and restarts `trading-bot-manager`, which bounces the whole trading fleet. Commit + push and let the **daily scheduled deploy** deliver it. A manual deploy is allowed only when it is **urgent and mandatory** (a live incident or a broken VM state that cannot wait for the schedule) — say why before triggering it, and prefer the pre-market window (the fleet is stopped 16:39 ET → 08:51 ET).
+- Branching & Deploy: Regular changes go via `feat/*` or `fix/*` PRs into **`develop`** (`pr-checks.yml` runs on both `develop` and `main`). `main` is **protected on GitHub** (PR required, no force pushes/deletions) and blocked locally by `.git/hooks/pre-push`. Promote **`develop` → `main`** via a **regular merge commit** (never squash) during a downtime window. For critical hotfixes, branch `hotfix/*` off `main` (PR → `main`, then back-merge `main` into `develop`) or cherry-pick the fix from `develop` onto a `hotfix/*` branch off `main`. **Never copy service files via `scp`** — all deployments run through GitHub Actions (`deploy-services.yml`).
+- **Do NOT trigger the VM deploy manually.** The services deploy reloads systemd and restarts `trading-bot-manager`, which bounces the whole trading fleet. Merge confirmed changes into `main` during a downtime window and let the **daily scheduled deploy** (`cron: '55 3 * * 2-6'`) deliver it. A manual deploy is allowed only when it is **urgent and mandatory** (a live incident or a broken VM state that cannot wait for the schedule) — say why before triggering it, and prefer the pre-market window (the fleet is stopped 16:39 ET → 08:51 ET).
 - Check service status: `sudo systemctl status trading-bot-manager`
 - **Check the fleet on the VM from the workstation (read-only, no deploy needed):**
   `IP=$(gcloud compute instances list --filter=name=trading-bot-vm --format='value(networkInterfaces[0].accessConfigs[0].natIP)')` then
@@ -76,7 +76,7 @@ All Python code (including the bot manager) lives in `tradingbot-bots/`.
 - Never read the entire repository unless explicitly required
 
 ## Architecture notes
-- This repo is infrastructure-only — Python logic is in `tradingbot-bots/`, config is in `tradingbot-config/`
+- This repo is infrastructure-only — Python logic is in `tradingbot-bots/`, config is in `tradingbot-bots/config/` (former `tradingbot-config` repo retired under #594)
 - `trading-bot-manager.service` has `Restart=no` — lifecycle is controlled by the timers, not auto-restart
 - `bot-control-api.service` has `Restart=always, RestartSec=10` — it should always be running
 - `stop_bots.sh` gives a 30-second window for bots to close open positions before hard kill
@@ -85,9 +85,9 @@ All Python code (including the bot manager) lives in `tradingbot-bots/`.
 ## Task recipes
 
 ### Deploy updated service files to VM
-1. `scp <file>.service user@vm:/etc/systemd/system/`
-2. `ssh user@vm sudo systemctl daemon-reload`
-3. `ssh user@vm sudo systemctl restart <service-name>`
+1. Open a PR from `feat/*` or `fix/*` into `develop` (or `hotfix/*` off `main` / cherry-pick from `develop` for critical fixes).
+2. After confirmation, promote `develop` → `main` via PR (regular merge commit, never squash) during a downtime window.
+3. Let the scheduled GitHub Actions workflow (`deploy-services.yml`, `cron: '55 3 * * 2-6'`) sync units, run `systemctl daemon-reload`, and restart services. Do **not** `scp` files directly to the VM.
 
 ### Change bot start/stop time
 Edit `OnCalendar=` in `trading-bot-manager-start.timer` or `trading-bot-manager-stop.timer`.
