@@ -42,7 +42,7 @@ All Python code (including the bot manager) lives in `tradingbot-bots/`.
 - `trading-bot-manager-start.timer` — Starts bots at 8:51 AM ET Mon-Fri
 - `trading-bot-manager-stop.timer` — Stops bots at 4:39 PM ET Mon-Fri
 - `trading-bot-manager-stop.service` — One-shot stop trigger
-- `ib-gateway-live-start.service` + `.timer` — Starts the Live Gateway (`:4001`) at 8:35 AM ET Mon-Fri before the fleet; idempotent and pre-open-window guarded (#83)
+- `ib-gateway-live-start.service` + `.timer` — Starts the Live Gateway (`:4001`) at 8:35 AM ET Mon-Fri before the fleet; idempotent and pre-open-window guarded (#83); settings persist on the host volume `~/.ibgateway-live-settings` (`TWS_SETTINGS_PATH`) and the starter runs the full smoke gate (live `U...` account + SPY quote) after authentication (#62)
 - `bot-control-api.service` — Dashboard command API (always-running, `Restart=always`)
 - `learning-analysis.service` + `.timer` — Nightly ML analysis at 11:00 PM ET Mon-Fri
 - `ops-watchdog.service` + `.timer` — Operational watchdog every 15 min (`scripts/ops-watchdog.sh`): stale locks, missed scheduled runs, swap, data/config ownership, filesystem hygiene (#310). Emits via `tradingbot-bots/services/notify_alert.py` and publishes `system_health/current` to Firestore for the daily digest.
@@ -64,12 +64,13 @@ All Python code (including the bot manager) lives in `tradingbot-bots/`.
 - Bot manager process: `trading-bot-manager.service` → runs `tradingbot-bots/services/bot_manager.py`
 - Dashboard command API: `bot-control-api.service` → runs `tradingbot-bots/trading/bot_control_api.py`
 - Auto-start schedule: `trading-bot-manager-start.timer` (8:51 AM ET) + `trading-bot-manager-stop.timer` (4:39 PM ET)
-- Live Gateway schedule: `ib-gateway-live-start.timer` (8:35 AM ET weekdays); IBC daily restart 5:05 PM ET, Sunday cold restart 08:00 ET (IB Key approval required) (#83)
+- Live Gateway schedule: `ib-gateway-live-start.timer` (8:35 AM ET weekdays, then full smoke gate #62); IBC daily restart 5:05 PM ET, Sunday cold restart 08:00 ET (IB Key approval required) (#83); settings on host volume `/home/i030983/.ibgateway-live-settings` via `TWS_SETTINGS_PATH` so container recreation keeps the login (#62)
 - Trading profile env var: sourced from `/home/i030983/.trading_profile` at service start
 - Bot code deploy path on VM: `/home/i030983/tradingbots`
 
 ## Debugging rules
 - If bots didn't start at market open: check `systemctl status trading-bot-manager-start.timer` and `journalctl -u trading-bot-manager`
+- If `ib-gateway-live-start` failed/paged on the full smoke gate (#62): `journalctl -u ib-gateway-live-start` shows which assert failed; then check `docker logs ib-gateway-live` and any pending IB Key prompt. The fleet gate (`wait-for-live-gateway.sh`, client 97) re-verifies only the authenticated session, so a starter full-gate failure (client 95, incl. the SPY quote) pages even when the fleet gate would pass
 - If bot-control-api is crashing (CHDIR loop): verify `WorkingDirectory` in `bot-control-api.service` points to the correct path; this was a known bug
 - If changes to service files have no effect: run `systemctl daemon-reload` after copying to `/etc/systemd/system/`
 - If a scheduled job silently stopped or a `/tmp/*.lock` went stale (#98/#310): check `ops-watchdog.service` (`journalctl -u ops-watchdog`, `~/logs/ops-watchdog.log`); the watchdog clears stale locks it reports via the remediation line in its alert, and `~/logs/health-state/` holds its fault markers.
