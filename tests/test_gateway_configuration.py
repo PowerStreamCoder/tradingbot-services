@@ -318,6 +318,74 @@ class TestGatewayConfiguration(unittest.TestCase):
             self.assertIn("live_gateway_authenticated", script_content)
             self.assertIn("smoke-test-live-gateway.py", script_content)
 
+    def test_live_gateway_settings_persist_on_host_volume(self):
+        """Live settings persist on the host across recreation (#62).
+
+        The gnzsnz image stores jts.ini + per-user settings under
+        TWS_SETTINGS_PATH; both the compose file and the script's creation
+        path must point it at the bind-mounted host directory, and the host
+        directory must be made writable for the container uid/gid 1000.
+        Paper (no 2FA) stays unmounted, as before.
+        """
+        with open(self.compose_file, "r") as f:
+            services = yaml.safe_load(f)["services"]
+        live = services["ib-gateway-live"]
+        self.assertIn(
+            "TWS_SETTINGS_PATH=/home/ibgateway/tws_settings",
+            live.get("environment", []),
+        )
+        self.assertIn(
+            "/home/i030983/.ibgateway-live-settings:/home/ibgateway/tws_settings",
+            live.get("volumes", []),
+        )
+        paper = services["ib-gateway-paper"]
+        self.assertFalse(
+            any(e.startswith("TWS_SETTINGS_PATH") for e in paper.get("environment", [])),
+            "Paper must not set TWS_SETTINGS_PATH (#62 is a Live-only concern)",
+        )
+        self.assertFalse(paper.get("volumes"), "Paper must not mount a settings volume")
+
+        with open(self.manage_script, "r") as f:
+            content = f.read()
+        self.assertIn('LIVE_SETTINGS_HOST_DIR="/home/i030983/.ibgateway-live-settings"', content)
+        self.assertIn('LIVE_SETTINGS_CONTAINER_DIR="/home/ibgateway/tws_settings"', content)
+        self.assertIn("ensure_live_settings_dir() {", content)
+        self.assertIn('mkdir -p "$LIVE_SETTINGS_HOST_DIR"', content)
+        self.assertIn('chgrp "$LIVE_SETTINGS_GID"', content)
+        self.assertIn("chmod 2775", content)
+
+        start_body = content.split("start_live() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("ensure_live_settings_dir || return 1", start_body)
+        self.assertIn('-v "${LIVE_SETTINGS_HOST_DIR}:${LIVE_SETTINGS_CONTAINER_DIR}"', start_body)
+        self.assertIn('-e TWS_SETTINGS_PATH="${LIVE_SETTINGS_CONTAINER_DIR}"', start_body)
+
+    def test_live_gateway_start_runs_full_smoke_gate(self):
+        """Scheduled start chains the full (non-skipped) smoke gate (#62).
+
+        Readiness polling keeps the cheap --skip-market-data probe (client
+        94); after readiness the starter must run the full probe (client 95:
+        live U... account + SPY quote) on both the already-running and the
+        just-started paths, failing loudly so OnFailure pages the operator.
+        """
+        starter = os.path.join(self.repo_root, "scripts", "start-live-gateway.sh")
+        res = subprocess.run(["bash", "-n", starter], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Syntax error in {starter}: {res.stderr}")
+
+        with open(starter, "r") as f:
+            content = f.read()
+        self.assertIn("verify_full_smoke() {", content)
+        self.assertIn("FULL_SMOKE_ATTEMPTS=3", content)
+        self.assertIn(
+            '"$VENV_PYTHON" "$SMOKE_TEST" --timeout 10 --client-id "$FULL_SMOKE_CLIENT_ID"',
+            content,
+        )
+        self.assertNotIn(
+            '"$SMOKE_TEST" --skip-market-data --timeout 10 --client-id "$FULL_SMOKE_CLIENT_ID"',
+            content,
+        )
+        # Both readiness paths gate on the full smoke result.
+        self.assertEqual(content.count("if ! verify_full_smoke"), 2)
+
     def test_gateway_wait_loops_use_wall_clock_deadline(self):
         """Wait budgets must be wall-clock, or probe time outlives TimeoutStartSec.
 

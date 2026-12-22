@@ -114,6 +114,7 @@ avoid an unnecessary prompt every morning:
 | `TWS_COLD_RESTART` | `08:00` | Sunday cold restart (after IBKR's 01:00 ET minimum); requires IB Key approval |
 | `TWOFA_TIMEOUT_ACTION` | `restart` | A timed-out 2FA prompt retries instead of exiting |
 | `RELOGIN_AFTER_TWOFA_TIMEOUT` | `yes` | IBC re-initiates login after a timeout |
+| `TWS_SETTINGS_PATH` + volume (#62) | `/home/ibgateway/tws_settings` ← host `~/.ibgateway-live-settings` | Gateway settings (`jts.ini` + per-user dir) persist on the host across container recreation |
 
 > `AUTO_RESTART_TIME` must be zero-padded (`05:05 PM`): IBC rejects `5:05 PM` at login ("Auto restart time setting must be hh:mm AM or hh:mm PM") and silently never schedules the daily restart — the Gateway then logoff-exits overnight and prompts for IB Key every morning (observed 2026-12-08/09). Readiness checks likewise verify an authenticated session (read-only smoke probe), not just a listening `:4001`, because docker-proxy/socat publishes the port before login completes.
 
@@ -124,9 +125,32 @@ does not trigger an overnight IB Key prompt. `trading-bot-manager.service` also
 gates its start on `:4001`; if the quote feed is missing, the manager fails and
 pages instead of letting every paper bot crash-loop.
 
-Because a recreated container always forces a full login, `start-live` and
-`stop-live` reuse the existing container. Only `recreate-live` (or a changed
-`docker run` configuration) discards the IBC reauthentication state.
+`start-live` and `stop-live` still reuse the existing container. Since #62 the
+settings themselves live on the host volume above (created by
+`manage-gateways.sh` group-writable for the container uid/gid 1000, since the
+host user is uid 1001), so `recreate-live` — the only path that applies a
+changed `docker run` configuration — keeps the settings once the volume is
+populated.
+
+**One-time migration to the volume (downtime window, IB Key at hand):** the
+new mount only takes effect when the container is recreated; deploying the
+scripts alone does not migrate the running container. To carry the current
+settings over instead of starting empty:
+
+```bash
+./scripts/manage-gateways.sh stop-live
+mkdir -p ~/.ibgateway-live-settings
+chgrp 1000 ~/.ibgateway-live-settings && chmod 2775 ~/.ibgateway-live-settings
+docker cp ib-gateway-live:/home/ibgateway/Jts/. ~/.ibgateway-live-settings/
+./scripts/manage-gateways.sh recreate-live   # approves via IB Key if prompted
+docker inspect ib-gateway-live --format '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'
+```
+
+Skipping the `docker cp` seed is also fine — the first start on the empty
+volume simply does a full login and populates it. (If using
+`docker-compose.gateways.yml` directly, pre-create the host directory as
+above first; otherwise compose creates it root-owned and the gateway cannot
+write its settings.)
 
 **Weekly operator step:** approve the IB Key prompt for the Sunday 08:00 ET cold
 restart. If it is not approved, the gateway retries and health-check alerts on
@@ -149,6 +173,13 @@ The smoke test asserts:
 2. Connected account strictly begins with `U...` (fails closed on `DU...` or any unexpected prefix).
 3. Real-time market data quote for SPY resolves within 5 seconds.
 4. Paper Gateway isolation cross-check: verifies `:4002` strictly routes to `DU...` and detects any dangerous cross-wiring.
+
+Since #62 the scheduled starter (`start-live-gateway.sh`, 08:35 ET weekdays)
+runs this full gate automatically once the gateway is authenticated — on both
+the already-running and just-started paths, with retries. A failure exits the
+starter non-zero so `service-failure-notifier@` pages the operator before the
+08:51 ET fleet start; the fleet's own start gate still re-verifies the
+authenticated session.
 
 ---
 

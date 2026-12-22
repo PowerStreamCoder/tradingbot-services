@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Pre-open starter for the Live Gateway (issue #83).
+# Pre-open starter for the Live Gateway (issues #62, #83).
 #
 # The live gateway must be serving :4001 before the paper fleet starts at 08:51
 # ET, because the paper bots pull market data from that port. This wrapper is
@@ -10,6 +10,14 @@
 #
 # It never removes the existing container, so the IBC reauthentication state is
 # preserved across restarts and 2FA is not requested every morning.
+#
+# Once the gateway is authenticated, this also runs the FULL smoke gate (#62,
+# no --skip-market-data): live account prefix (fails closed on paper DU...),
+# paper isolation, and a SPY quote within 5s. The readiness probes stay
+# on the cheap --skip-market-data probe; the full gate runs once after
+# readiness (bounded retries), and its failure exits 1 so the unit's
+# OnFailure notifier pages the operator before the fleet starts. The fleet's
+# own ExecStartPre gate (wait-for-live-gateway.sh) is unchanged.
 
 set -uo pipefail
 
@@ -19,6 +27,13 @@ PORT="${IB_LIVE_PORT:-4001}"
 READY_TIMEOUT="${LIVE_GATEWAY_READY_TIMEOUT:-240}"
 SMOKE_TEST="$SCRIPT_DIR/smoke-test-live-gateway.py"
 VENV_PYTHON="/home/i030983/venv311/bin/python3"
+# Full post-launch gate (#62). Distinct client id from the readiness probe
+# (94) and the fleet gate (97). Retries absorb a transient pre-open quote
+# miss; worst case ~3*(connect+SPY window)+sleeps stays well inside the
+# unit's TimeoutStartSec=420 after the post-start readiness loop (240s).
+FULL_SMOKE_CLIENT_ID=95
+FULL_SMOKE_ATTEMPTS=3
+FULL_SMOKE_RETRY_SLEEP_SECONDS=10
 
 port_listening() {
     local port="$1"
@@ -48,8 +63,55 @@ gateway_ready() {
     port_listening "$PORT" && live_gateway_authenticated
 }
 
+in_preopen_window() {
+    # Manual/forced starts are not restricted; automatic starts are.
+    if [ "${LIVE_GATEWAY_START_FORCE:-0}" = "1" ]; then
+        return 0
+    fi
+    local dow hour_min
+    dow=$(TZ="America/New_York" date +%u 2>/dev/null || echo 0)
+    hour_min=$(TZ="America/New_York" date +%H%M 2>/dev/null || echo 0)
+    (( dow >= 1 && dow <= 5 )) && (( 10#$hour_min >= 800 && 10#$hour_min <= 930 ))
+}
+
+verify_full_smoke() {
+    # Full gate (#62): port + live U... account (fails closed on DU...) +
+    # paper isolation + SPY quote within 5s. Unlike the readiness probe this
+    # keeps output visible so the journal shows which assert failed. Falls
+    # back to the TCP/auth readiness result when the probe is unavailable,
+    # mirroring live_gateway_authenticated().
+    if [ ! -x "$VENV_PYTHON" ] || [ ! -f "$SMOKE_TEST" ]; then
+        echo "⚠️ Full smoke gate unavailable (venv python or smoke script missing); relying on authenticated-session readiness."
+        return 0
+    fi
+    local attempt=1
+    while [ "$attempt" -le "$FULL_SMOKE_ATTEMPTS" ]; do
+        echo "Running full live smoke gate (attempt ${attempt}/${FULL_SMOKE_ATTEMPTS})..."
+        if "$VENV_PYTHON" "$SMOKE_TEST" --timeout 10 --client-id "$FULL_SMOKE_CLIENT_ID"; then
+            echo "✅ Full live smoke gate passed (live account + SPY market data)."
+            return 0
+        fi
+        echo "⚠️ Full live smoke gate attempt ${attempt} failed."
+        attempt=$((attempt + 1))
+        if [ "$attempt" -le "$FULL_SMOKE_ATTEMPTS" ]; then
+            sleep "$FULL_SMOKE_RETRY_SLEEP_SECONDS"
+        fi
+    done
+    return 1
+}
+
 if gateway_ready; then
     echo "Live gateway port ${PORT} is already listening; nothing to do."
+    # Gateway is left running overnight (daily IBC restart), so this is the
+    # usual weekday path: run the full gate before the fleet starts. Outside
+    # the pre-open window (e.g. a Persistent=true replay on a later boot)
+    # nothing was started here, so stay silent as before.
+    if in_preopen_window; then
+        if ! verify_full_smoke; then
+            echo "❌ Full live smoke gate failed; the quote feed/account cannot be trusted. Paper bots must not start on it."
+            exit 1
+        fi
+    fi
     exit 0
 fi
 
@@ -57,14 +119,10 @@ fi
 # the Gateway at an arbitrary hour would ask for IB Key approval while nobody is
 # available, so automatically start only in the pre-open window. Manual starts
 # (and LIVE_GATEWAY_START_FORCE=1) are not restricted.
-if [ "${LIVE_GATEWAY_START_FORCE:-0}" != "1" ]; then
-    dow=$(TZ="America/New_York" date +%u 2>/dev/null || echo 0)
-    hour_min=$(TZ="America/New_York" date +%H%M 2>/dev/null || echo 0)
-    if ! (( dow >= 1 && dow <= 5 )) || ! (( 10#$hour_min >= 800 && 10#$hour_min <= 930 )); then
-        echo "Outside the weekday 08:00-09:30 ET pre-open window; not starting the Live Gateway."
-        echo "Start it manually with LIVE_GATEWAY_START_FORCE=1 if this is intentional."
-        exit 0
-    fi
+if ! in_preopen_window; then
+    echo "Outside the weekday 08:00-09:30 ET pre-open window; not starting the Live Gateway."
+    echo "Start it manually with LIVE_GATEWAY_START_FORCE=1 if this is intentional."
+    exit 0
 fi
 
 "$MANAGE_GATEWAYS" start-live
@@ -83,6 +141,12 @@ fi
 deadline_seconds=$(( $(date +%s) + READY_TIMEOUT ))
 while [ "$(date +%s)" -lt "$deadline_seconds" ]; do
     if gateway_ready; then
+        # Gateway just (re)started in this run: chain the full gate (#62)
+        # directly after launch, before reporting ready.
+        if ! verify_full_smoke; then
+            echo "❌ Full live smoke gate failed after gateway start; the quote feed/account cannot be trusted."
+            exit 1
+        fi
         echo "✅ Live gateway port ${PORT} is ready (authenticated session verified)."
         exit 0
     fi
