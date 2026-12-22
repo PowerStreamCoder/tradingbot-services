@@ -1,0 +1,19 @@
+[Unit]
+Description=Schedule Golden State Snapshot Harvest (5:30 PM ET, Weekdays)
+Documentation=https://github.com/PowerStreamCoder/tradingbot-tools/issues/279
+
+[Timer]
+# 17:30 ET Mon-Fri: fleet stopped at 16:39, auditor done ~16:45, tick
+# harvest at 18:30. The harvester stamps capture_phase in its manifest
+# (post_close vs intraday) so a Persistent catch-up after downtime is
+# labelled honestly instead of silently passing as session-start state.
+OnCalendar=Mon..Fri 17:30:00 America/New_York
+
+Persistent=true
+
+RandomizedDelaySec=120
+
+Unit=golden-harvest.service
+
+[Install]
+WantedBy=timers.target
