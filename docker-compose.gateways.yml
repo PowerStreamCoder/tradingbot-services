@@ -57,6 +57,15 @@ services:
       - TWS_COLD_RESTART=08:00
       - TWOFA_TIMEOUT_ACTION=restart
       - RELOGIN_AFTER_TWOFA_TIMEOUT=yes
+      # Persistent settings (#62): the gnzsnz image stores jts.ini + the
+      # per-user settings dir under TWS_SETTINGS_PATH instead of the default
+      # ~/Jts, so a bind-mounted host directory survives container recreation.
+      # Before `compose up`, pre-create the host dir group-writable for the
+      # container uid/gid 1000 (compose would otherwise create it root-owned):
+      #   mkdir -p ~/.ibgateway-live-settings && chgrp 1000 ~/.ibgateway-live-settings && chmod 2775 ~/.ibgateway-live-settings
+      - TWS_SETTINGS_PATH=/home/ibgateway/tws_settings
+    volumes:
+      - /home/i030983/.ibgateway-live-settings:/home/ibgateway/tws_settings
     ports:
       - "127.0.0.1:4001:4003"
       - "127.0.0.1:4003:4003"
