@@ -90,11 +90,12 @@ Manage gateway containers safely via the unified script:
 ./scripts/manage-gateways.sh cap-paper
 
 # Step 2: Provision and start Live Gateway (reuses the existing container when
-# present so the IBC reauthentication state is preserved)
+# present; settings also persist on the ~/.ibgateway-live-settings host volume)
 ./scripts/manage-gateways.sh start-live
 
-# Apply changed container settings (recreates the container; forces a full
-# login + IB Key approval on the next start)
+# Apply changed container settings (recreates the container; keeps the host
+# settings volume — the first recreate onto an empty volume forces a full
+# login + IB Key approval, later recreations reuse the populated volume)
 ./scripts/manage-gateways.sh recreate-live
 
 # Stop Live Gateway (container is kept, not removed)
