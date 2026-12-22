@@ -13,17 +13,19 @@
 # as Live (after the 16:39 ET fleet stop, no re-login). No cold restart /
 # 2FA settings are set for Paper.
 #
-# Live Gateway reauthentication (#83):
-#   * The container is only created once. start-live starts the *existing*
-#     container so the IBC/TWS reauthentication state survives (a fresh
-#     container always forces a full login + 2FA).
-#   * stop-live stops the container without removing it for the same reason.
+# Live Gateway reauthentication (#62, #83):
+#   * Settings persist on the host (#62): TWS_SETTINGS_PATH inside the
+#     container is bind-mounted from ~/.ibgateway-live-settings, so the
+#     gnzsnz image's jts.ini + per-user settings dir survive recreation.
+#     The container is still only created once: start-live starts the
+#     *existing* container and stop-live stops it without removing it.
 #   * IBC performs a daily auto-restart (AUTO_RESTART_TIME) without re-auth and
 #     a weekly cold restart (TWS_COLD_RESTART) on Sundays that requires an IB
 #     Key approval. TWOFA_TIMEOUT_ACTION=restart retries a timed-out prompt
 #     instead of exiting. None of this bypasses IBKR 2FA.
-#   * recreate-live is the only path that applies changed container settings;
-#     it necessarily forces a full login on the next start.
+#   * recreate-live is the only path that applies changed container settings.
+#     The first recreate onto an empty settings volume forces a full login;
+#     once the volume is populated, recreations keep the host settings.
 #
 # Usage:
 #   manage-gateways.sh status
@@ -55,6 +57,11 @@ LIVE_TIME_ZONE="America/New_York"
 LIVE_AUTO_RESTART_TIME="05:05 PM"
 # Sundays 08:00 ET (after IBKR's 01:00 ET minimum). Requires IB Key approval.
 LIVE_COLD_RESTART_TIME="08:00"
+# Persistent Live settings (#62). Host dir bind-mounted at the image's
+# TWS_SETTINGS_PATH; see ensure_live_settings_dir for ownership.
+LIVE_SETTINGS_HOST_DIR="/home/i030983/.ibgateway-live-settings"
+LIVE_SETTINGS_CONTAINER_DIR="/home/ibgateway/tws_settings"
+LIVE_SETTINGS_GID="1000"
 LIVE_START_TIMEOUT_SECONDS="${LIVE_START_TIMEOUT_SECONDS:-300}"
 
 # Check if a TCP port is listening locally
@@ -132,6 +139,22 @@ require_live_host_memory() {
         return 1
     fi
     return 0
+}
+
+ensure_live_settings_dir() {
+    # The container runs uid/gid 1000 (image USER 1000:1000) and must write
+    # jts.ini + its per-user settings dir into the bind mount. The host user
+    # is uid 1001 but a member of group 1000 on the VM, so a setgid
+    # group-writable directory lets the gateway write while the host user
+    # stays owner (backups/docker cp seeding). Fall back to world-writable
+    # only if the group cannot be applied, rather than failing the start.
+    mkdir -p "$LIVE_SETTINGS_HOST_DIR" || return 1
+    if chgrp "$LIVE_SETTINGS_GID" "$LIVE_SETTINGS_HOST_DIR" 2>/dev/null; then
+        chmod 2775 "$LIVE_SETTINGS_HOST_DIR" || return 1
+    else
+        echo "⚠️ Could not chgrp ${LIVE_SETTINGS_HOST_DIR} to gid ${LIVE_SETTINGS_GID}; falling back to chmod 0777."
+        chmod 0777 "$LIVE_SETTINGS_HOST_DIR" || return 1
+    fi
 }
 
 
@@ -220,14 +243,17 @@ start_live() {
         docker start ib-gateway-live || return 1
     else
         echo "No existing container; creating ib-gateway-live..."
+        ensure_live_settings_dir || return 1
         docker run -d \
             --name ib-gateway-live \
             --restart no \
             --memory="${LIVE_MEM_LIMIT}" \
             --memory-swap="${LIVE_MEM_LIMIT}" \
             --env-file "$LIVE_ENV" \
+            -v "${LIVE_SETTINGS_HOST_DIR}:${LIVE_SETTINGS_CONTAINER_DIR}" \
             -e TRADING_MODE=live \
             -e TWS_PORT=4001 \
+            -e TWS_SETTINGS_PATH="${LIVE_SETTINGS_CONTAINER_DIR}" \
             -e JAVA_HEAP_SIZE="${LIVE_JAVA_HEAP_SIZE}" \
             -e TWS_ACCEPT_INCOMING=accept \
             -e TIME_ZONE="${LIVE_TIME_ZONE}" \
@@ -271,8 +297,8 @@ recreate_live() {
 stop_live() {
     echo "Stopping Live Gateway (ib-gateway-live)..."
     if container_exists; then
-        # Keep the container: removing it discards the IBC reauth state and
-        # forces a full login + 2FA on the next start.
+        # Keep the container: start-live reuses it, and the host settings
+        # volume stays mounted only while this container exists.
         docker stop ib-gateway-live >/dev/null 2>&1 || true
         echo "✅ ib-gateway-live stopped (container preserved)."
     else
