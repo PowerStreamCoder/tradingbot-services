@@ -1,0 +1,50 @@
+[Unit]
+Description=Golden State Snapshot Harvester (backtest parity golden set)
+Documentation=https://github.com/PowerStreamCoder/tradingbot-tools/issues/279
+After=network-online.target
+Wants=network-online.target
+
+# Capture per-bot trader_state_*.json after the close, while the fleet is
+# stopped (16:39 stop timer, 16:45 auditor done), so each evening snapshot
+# doubles as the next session's morning state for backtest
+# --initial-state-file restore in the parity pilot (tools#279). Runs before
+# the 18:30 tick harvest; pure file copies, no gateway/broker contact.
+After=trading-bot-manager-stop.timer
+Wants=trading-bot-manager-stop.timer
+
+# Page the operator if the harvest breaks (missing state files, disk full).
+OnFailure=service-failure-notifier@%n.service
+
+[Service]
+Type=oneshot
+User=i030983
+Group=i030983
+
+# The harvester code lives in tradingbot-tools and is deployed to this path
+# by that repo's deploy-tools.yml (23:45 ET nightly). This workflow ships
+# only units, scheduled 10 minutes after the tools deploy, so the script is
+# normally present the same night; ExecStartPre makes a missing deploy
+# actionable instead of a bare "No such file".
+ExecStartPre=/usr/bin/test -f /home/i030983/tradingbot-tools/scripts/harvest_golden_snapshots.py
+
+WorkingDirectory=/home/i030983/tradingbot-tools
+
+Environment=PYTHONPATH=/home/i030983/tradingbot-tools
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/usr/bin/python3 /home/i030983/tradingbot-tools/scripts/harvest_golden_snapshots.py
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=golden-harvest
+
+# Eight small JSON copies + hashes; seconds of work. The cap only bounds a
+# hung filesystem.
+TimeoutStartSec=600s
+MemoryMax=512M
+CPUQuota=25%
+
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
