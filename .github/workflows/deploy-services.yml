@@ -466,6 +466,40 @@ jobs:
             echo "Systemd daemon reloaded; deployed units validated"
           EOF
 
+      # Unit Environment= changes (HOST, BOT_MANAGER_RUNTIME_DIR, ...) only
+      # take effect on restart. Installing a unit without restarting the
+      # service strands the old environment indefinitely (audit 2026-12-23
+      # sequencing trap: bots deploy restarted bot-control-api under the old
+      # unit). bot-control-api is stateless, so restart it unconditionally;
+      # restart the manager only when active (off-hours scheduled runs have
+      # 0 bots; an inactive manager is picked up by its start timer).
+      - name: Restart services to apply unit changes
+        run: |
+          ssh ${{ env.VM_USER }}@${{ secrets.VM_HOST }} << 'EOF'
+            echo "Restarting bot-control-api to apply deployed unit..."
+            sudo systemctl restart bot-control-api
+            sleep 3
+            if ! sudo systemctl is-active --quiet bot-control-api; then
+              echo "❌ bot-control-api failed to start after restart"
+              sudo systemctl status bot-control-api --no-pager -l || true
+              exit 1
+            fi
+            echo "✅ bot-control-api restarted"
+            if sudo systemctl is-active --quiet trading-bot-manager; then
+              echo "Restarting trading-bot-manager to apply deployed unit..."
+              sudo systemctl restart trading-bot-manager
+              sleep 3
+              if ! sudo systemctl is-active --quiet trading-bot-manager; then
+                echo "❌ trading-bot-manager failed to start after restart"
+                sudo systemctl status trading-bot-manager --no-pager -l || true
+                exit 1
+              fi
+              echo "✅ trading-bot-manager restarted"
+            else
+              echo "ℹ️  trading-bot-manager inactive — start timer will pick up the new unit"
+            fi
+          EOF
+
       - name: Enable and restart timers
         run: |
           ssh ${{ env.VM_USER }}@${{ secrets.VM_HOST }} << 'EOF'
