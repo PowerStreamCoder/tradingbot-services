@@ -27,7 +27,12 @@ Environment="GCP_PROJECT=project-dfe26779-9849-4c97-9b6"
 # unit's TimeoutStartSec=300s oneshot budget. KillMode=process (below) keeps
 # it out of the control-group teardown when this oneshot exits — without it,
 # systemd kills the worker with the unit.
-ExecStart=/usr/bin/python3 /home/i030983/tradingbots/scripts/run_learning_analysis.py --run-async-backtests
+# Python 3.12 venv (same interpreter as the bots fleet and trade-log-auditor):
+# system python3 is 3.10.12 (google-api-core FutureWarning, dropped upstream).
+# The detached async-backtest worker inherits sys.executable. Verified on the
+# VM: learning_engine imports and --help runs clean under venv311.
+ExecStartPre=/usr/bin/test -x /home/i030983/venv311/bin/python3
+ExecStart=/home/i030983/venv311/bin/python3 /home/i030983/tradingbots/scripts/run_learning_analysis.py --run-async-backtests
 
 # Logging
 StandardOutput=journal

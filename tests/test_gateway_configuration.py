@@ -860,6 +860,18 @@ fi
         # .partial is renamed away on completion.
         self.assertIn('report 0 "tick-harvest-stall:$partial_name" high', content)
 
+    def test_ops_watchdog_alerts_on_skipped_source_checks(self):
+        """Silently skipped source-present checks (exit 0) must page via the
+        watchdog: extreme_trade_sizing stayed skipped for weeks on
+        capital<=0 while every run reported success."""
+        with open(self.watchdog_script, "r") as f:
+            content = f.read()
+
+        self.assertIn('"extreme_trade_sizing", "failed_trade_unreplayed", "state_drift"', content)
+        self.assertIn('print("SKIPPED\\t"', content)
+        self.assertIn('report 1 audit-checks-skipped high', content)
+        self.assertIn('report 0 audit-checks-skipped high', content)
+
     def test_health_check_2fa_limit_stops_after_ten_unapproved_attempts(self):
         """health-check.sh stops ib-gateway-live after 10 consecutive unapproved 2FA prompts."""
         import shlex

@@ -9,7 +9,7 @@ def test_spool_replay_service_is_read_only():
     unit = (ROOT / "spool-replay.service").read_text(encoding="utf-8")
     exec_starts = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
     assert exec_starts == [
-        "ExecStart=/usr/bin/python3 -m spool_replay --dry-run --json"
+        "ExecStart=/home/i030983/venv311/bin/python3 -m spool_replay --dry-run --json"
     ]
     assert "require explicit human approval" in unit
     assert "--approve" not in unit.split("[Service]")[0]
