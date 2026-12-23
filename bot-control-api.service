@@ -20,6 +20,15 @@ Environment="GCP_PROJECT=project-dfe26779-9849-4c97-9b6"
 # the same learned overrides the running fleet uses.
 Environment="TRADINGBOT_RUNTIME_DIR=/home/i030983/.bot_runtime"
 
+# Bind explicitly: the API's code default is loopback-only (audit C-1). The
+# dashboard reaches this listener over the VPC after the C-1 transport move;
+# network restriction is enforced by the GCP firewall (allow-bot-control-api),
+# NOT by binding loopback (a VPC peer cannot reach 127.0.0.1).
+Environment="HOST=0.0.0.0"
+
+# Files this service creates (state/log tails) stay owner-only.
+UMask=0077
+
 # Allow systemctl commands without password
 Environment="SUDO_ASKPASS=/bin/false"
 
