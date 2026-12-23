@@ -424,6 +424,19 @@ if last is not None:
     ]
     if errors:
         print("DISPATCH\t" + "; ".join(errors[:3])[:400])
+    # Source-present checks silently skipped = audit coverage loss with exit 0
+    # (extreme_trade_sizing ran skipped for weeks on capital<=0; the spool
+    # check skipped whenever the spool dir was empty). The scheduled unit
+    # always wires these sources, so their absence means misconfiguration.
+    skipped_ids = {
+        str(s.get("check_id"))
+        for s in (last.get("skipped_checks") or [])
+        if isinstance(s, dict) and s.get("check_id")
+    }
+    _source_checks = {"extreme_trade_sizing", "failed_trade_unreplayed", "state_drift"}
+    _hit = sorted(skipped_ids & _source_checks)
+    if _hit:
+        print("SKIPPED\t" + ", ".join(_hit))
     if (prev is not None
             and last.get("status") == "inconclusive"
             and prev.get("status") == "inconclusive"):
@@ -446,11 +459,18 @@ PY
                         "Audit alert dispatch failed" \
                         "The most recent audit run recorded notification delivery errors: $detail. Alert dispatch failures are swallowed by the auditor, so no operator was paged. Check ~/logs/health-alerts.log and re-run the audit with --send-alerts after fixing notification credentials."
                     ;;
+                SKIPPED)
+                    audit_verdict_ok=0
+                    report 1 audit-checks-skipped high \
+                        "Scheduled audit skipped source checks" \
+                        "The most recent Trade Log Auditor run skipped source-present checks ($detail) yet exited successfully, so coverage was silently lost (this is how extreme_trade_sizing stayed disabled for weeks on capital<=0). Check trade-log-auditor.service ExecStart wiring and bot config resolution (BOTS_DIR), then re-run the audit manually."
+                    ;;
             esac
         done <<< "$verdict_lines"
         if [ "$audit_verdict_ok" -eq 1 ]; then
             report 0 audit-inconclusive high "Two consecutive inconclusive audit runs" ""
             report 0 audit-dispatch-error high "Audit alert dispatch failed" ""
+            report 0 audit-checks-skipped high "Scheduled audit skipped source checks" ""
         fi
     fi
 fi

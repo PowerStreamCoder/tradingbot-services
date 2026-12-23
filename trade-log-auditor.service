@@ -43,6 +43,10 @@ SuccessExitStatus=0 3 4 5
 # message rather than a bare "No module named auditor".
 ExecStartPre=/usr/bin/test -d /home/i030983/tradingbot-tools/auditor
 ExecStartPre=/usr/bin/test -d /home/i030983/tradingbots/trading
+# Python 3.12 venv (same interpreter as the bots fleet): system python3 is
+# 3.10.12, which google-api-core no longer supports (FutureWarning on every
+# run) and drops soon. venv311 carries google-cloud-firestore + ib_insync.
+ExecStartPre=/usr/bin/test -x /home/i030983/venv311/bin/python3
 
 WorkingDirectory=/home/i030983/tradingbot-tools
 
@@ -85,8 +89,10 @@ Environment=CHECK_LIVE_GATEWAY=auto
 # The resolved ISO date - not the keyword - keys the auditor's memory lifecycle,
 # alerts and report filenames (tradingbot-tools#102).
 #
-# `--failed-spool` is expanded by the shell so every JSONL file in the persistent
-# spool dir is checked. The spool dir is created if absent.
+# `--failed-spool-dir` passes the persistent spool dir itself: an existing but
+# empty dir (every failed write already replayed) counts as checked-clean,
+# whereas expanding only the files present made failed_trade_unreplayed report
+# "skipped" on every healthy run. The spool dir is created if absent.
 #
 # `--state-file` wires local bot state for all symbols into the audit (#132 F4).
 #
@@ -96,15 +102,12 @@ Environment=CHECK_LIVE_GATEWAY=auto
 ExecStart=/bin/bash -c '\
   spool_dir=/home/i030983/tradingbots/data/spool; \
   mkdir -p "$spool_dir"; \
-  args=""; \
+  args="--failed-spool-dir $spool_dir"; \
   shopt -s nullglob; \
-  for f in "$spool_dir"/failed_trades_*.jsonl; do \
-    [ -f "$f" ] && args="$args --failed-spool $f"; \
-  done; \
   for sf in /home/i030983/tradingbots/data/*/trader_state_*.json /home/i030983/tradingbots/data/trader_state_*.json; do \
     [ -f "$sf" ] && args="$args --state-file $sf"; \
   done; \
-  exec /usr/bin/python3 -m auditor --date catchup --publish-proposals --send-alerts --broker-reconcile $args'
+  exec /home/i030983/venv311/bin/python3 -m auditor --date catchup --publish-proposals --send-alerts --broker-reconcile $args'
 
 StandardOutput=journal
 StandardError=journal
