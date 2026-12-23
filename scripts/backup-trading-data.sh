@@ -2,8 +2,13 @@
 # Backup trading bot state files and configuration
 set -euo pipefail
 
+# Archives include .ibgateway.env (IBKR credentials): create files/dirs
+# owner-only from the start (security audit H-6).
+umask 077
+
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/trading-data}"
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
 DATE=$(date +%Y%m%d_%H%M%S)
 BACKUP_FILE="$BACKUP_DIR/trading-state-$DATE.tar.gz"
 TMP_FILE="$BACKUP_FILE.tmp.$$"
@@ -45,6 +50,9 @@ if ! tar -tzf "$TMP_FILE" >/dev/null 2>&1; then
     echo "ERROR: Backup archive failed integrity test (tar -tzf)." >&2
     exit 1
 fi
+
+# Owner-only before the atomic commit (defense in depth if umask changes).
+chmod 600 "$TMP_FILE"
 
 # 4. Atomically commit the verified backup
 mv "$TMP_FILE" "$BACKUP_FILE"
