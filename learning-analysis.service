@@ -17,6 +17,15 @@ WorkingDirectory=/home/i030983/tradingbots
 Environment="GOOGLE_CLOUD_PROJECT=project-dfe26779-9849-4c97-9b6"
 Environment="GCP_PROJECT=project-dfe26779-9849-4c97-9b6"
 
+# Optional Gemini key for live macro-brief synthesis (learning_synthesis.py
+# reads GEMINI_API_KEY/GOOGLE_API_KEY). Provisioned out-of-band on the VM from
+# Secret Manager (`GEMINI_API_KEY`) as a single `GEMINI_API_KEY=<key>` line,
+# mode 0600 — never committed here (sentinel-audit.service precedent).
+# The leading '-' keeps the file optional: without it the nightly run still
+# succeeds and simply leaves macro_context blank instead of printing a
+# deterministic placeholder dressed up as a Gemini brief.
+EnvironmentFile=-/home/i030983/.gemini_api_key
+
 # Execute analysis script.
 # --run-async-backtests spawns the detached backtest-simulation worker
 # (scripts/run_async_backtests.py) AFTER findings are saved, so queued

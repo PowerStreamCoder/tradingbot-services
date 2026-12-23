@@ -478,6 +478,17 @@ jobs:
             sudo systemctl enable --now ib-gateway-live-start.timer
             sudo systemctl enable --now ops-watchdog.timer
             sudo systemctl enable --now learning-analysis.timer
+            # The Gemini key only gates the optional macro-brief synthesis, so
+            # (unlike the sentinel token) a missing file must NOT disarm the
+            # timer — it just means macro_context stays blank. Warn loudly so
+            # the absence is visible in the deploy log instead of silently
+            # degrading every learning card to boilerplate.
+            if sudo grep -Eq '^GEMINI_API_KEY=.+$' /home/i030983/.gemini_api_key 2>/dev/null; then
+              echo "✅ GEMINI_API_KEY present (/home/i030983/.gemini_api_key) - live macro synthesis enabled"
+            else
+              echo "⚠️  /home/i030983/.gemini_api_key missing or not in EnvironmentFile format - macro_context will be left blank."
+              echo "    Provision as 'GEMINI_API_KEY=<key>' (mode 0600) from Secret Manager GEMINI_API_KEY; no reload needed, EnvironmentFile is re-read on each run."
+            fi
             # Only arm the sentinel audit once its token file is provisioned.
             # The dashboard endpoint returns 503 when no token is configured,
             # so an unprovisioned timer would fail every pre-market morning.

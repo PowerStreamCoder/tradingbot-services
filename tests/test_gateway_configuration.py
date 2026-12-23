@@ -1195,6 +1195,30 @@ class TestWatchdogAuditVerdict(unittest.TestCase):
         )
         self.assertIn("sudo systemctl enable --now sentinel-audit.timer", content)
 
+    def test_learning_analysis_reads_optional_gemini_key_from_vm_env_file(self):
+        """Macro synthesis is opt-in via a VM-provisioned key file, never Git.
+
+        The leading '-' keeps the nightly job running (with blank
+        macro_context) when the key file has not been provisioned yet.
+        """
+        unit = os.path.join(self.repo_root, "learning-analysis.service")
+        with open(unit, "r") as f:
+            content = f.read()
+        self.assertIn("EnvironmentFile=-/home/i030983/.gemini_api_key", content)
+        # The key value itself must never be an inline Environment= in Git.
+        self.assertNotIn('Environment="GEMINI_API_KEY=', content)
+        self.assertNotIn("Environment=GEMINI_API_KEY=", content)
+
+        workflow = os.path.join(
+            self.repo_root, ".github", "workflows", "deploy-services.yml"
+        )
+        with open(workflow, "r") as f:
+            content = f.read()
+        self.assertIn(
+            "sudo grep -Eq '^GEMINI_API_KEY=.+$' /home/i030983/.gemini_api_key",
+            content,
+        )
+
     def test_watchdog_medium_alerts_write_issue_json_without_individual_emails(self):
         """Medium VM ops issues persist *.issue.json for the daily digest and skip notify_alert.py."""
         import json
