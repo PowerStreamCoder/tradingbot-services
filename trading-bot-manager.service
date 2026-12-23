@@ -21,6 +21,11 @@ Environment="GCP_PROJECT=project-dfe26779-9849-4c97-9b6"
 # Learned adaptive overrides are VM-local state, not part of the Git-tracked
 # config tree that deploys overwrite (tradingbot-config phase 2).
 Environment="TRADINGBOT_RUNTIME_DIR=/home/i030983/.bot_runtime"
+# Audit H-5: supervisor pidfiles + lockfile live in the owner-only runtime
+# dir, not world-writable /tmp. bot-control-api.service sets the same value
+# so its _signal_bot_process reads the same pidfiles.
+Environment="BOT_MANAGER_RUNTIME_DIR=/home/i030983/.bot_runtime/pids"
+UMask=0077
 EnvironmentFile=/home/i030983/.trading_profile
 
 # Gate the fleet on the Live Gateway quote feed (issue #83). Every paper bot

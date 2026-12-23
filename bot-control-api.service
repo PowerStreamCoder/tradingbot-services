@@ -29,6 +29,9 @@ Environment="HOST=0.0.0.0"
 # Files this service creates (state/log tails) stay owner-only.
 UMask=0077
 
+# Audit H-5: same supervisor pidfile dir as trading-bot-manager.service.
+Environment="BOT_MANAGER_RUNTIME_DIR=/home/i030983/.bot_runtime/pids"
+
 # Allow systemctl commands without password
 Environment="SUDO_ASKPASS=/bin/false"
 

@@ -7,7 +7,8 @@
 set -e
 
 LOG_PREFIX="[SHUTDOWN]"
-MANAGER_PID_FILE="/tmp/trading-bot-manager.pid"
+# Lockfile location (informational; process discovery below is authoritative).
+MANAGER_PID_FILE="/home/i030983/.bot_runtime/trading-bot-manager.pid"
 
 echo "$LOG_PREFIX Starting graceful shutdown..."
 
