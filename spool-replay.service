@@ -17,6 +17,7 @@ Group=i030983
 
 # Guard: abort early if the spool_replay module is not deployed yet.
 ExecStartPre=/usr/bin/test -d /home/i030983/tradingbot-tools/spool_replay
+ExecStartPre=/usr/bin/test -x /home/i030983/venv311/bin/python3
 
 WorkingDirectory=/home/i030983/tradingbot-tools
 
@@ -27,7 +28,7 @@ Environment=PYTHONPATH=/home/i030983/tradingbot-tools
 # write trades: approved replays are a separate, human-initiated VM command
 # (`python -m spool_replay --approve <PLAN_ID> --actor NAME --reason TEXT`).
 # Exit 1 means the planner itself crashed; pending records are informational.
-ExecStart=/usr/bin/python3 -m spool_replay --dry-run --json
+ExecStart=/home/i030983/venv311/bin/python3 -m spool_replay --dry-run --json
 
 StandardOutput=journal
 StandardError=journal

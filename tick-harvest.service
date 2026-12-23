@@ -26,6 +26,7 @@ Group=i030983
 # normally present the same night; ExecStartPre makes a missing deploy
 # actionable instead of a bare "No such file".
 ExecStartPre=/usr/bin/test -f /home/i030983/tradingbot-tools/scripts/harvest_ibkr_ticks.py
+ExecStartPre=/usr/bin/test -x /home/i030983/venv311/bin/python3
 
 WorkingDirectory=/home/i030983/tradingbot-tools
 
@@ -42,7 +43,7 @@ Environment=HARVEST_OUTPUT_DIR=/home/i030983/tradingbots/data/ticks
 # lost when systemd SIGTERMed the process at the timeout (2026-12-10).
 Environment=PYTHONUNBUFFERED=1
 
-ExecStart=/usr/bin/python3 /home/i030983/tradingbot-tools/scripts/harvest_ibkr_ticks.py
+ExecStart=/home/i030983/venv311/bin/python3 /home/i030983/tradingbot-tools/scripts/harvest_ibkr_ticks.py
 
 StandardOutput=journal
 StandardError=journal
