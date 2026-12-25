@@ -1,0 +1,51 @@
+[Unit]
+Description=Nightly Backtest Parity Pilot (tools#279 gate-1 evidence)
+Documentation=https://github.com/PowerStreamCoder/tradingbot-tools/issues/279
+After=network-online.target
+Wants=network-online.target
+
+# Runs after the close + golden harvest (17:30) and alongside the tick
+# harvest (18:30, network-bound paging): replays the rolling 14-day
+# window of live sessions with restored golden state and posts the
+# diff report to Firestore parity_reports/{ET-date}. Read-only against
+# Firestore (one doc per night) and the golden/tick/bar stores; the
+# replay itself is offline (mock execution layer, no broker contact).
+After=trading-bot-manager-stop.timer
+Wants=trading-bot-manager-stop.timer
+
+OnFailure=service-failure-notifier@%n.service
+
+[Service]
+Type=oneshot
+User=i030983
+Group=i030983
+
+# Pilot code ships via tradingbot-tools deploy (23:45 ET nightly); this
+# workflow runs 10 minutes later, so the module is normally present the
+# same night. ExecStartPre makes a missing deploy actionable.
+ExecStartPre=/usr/bin/test -f /home/i030983/tradingbot-tools/backtest/automation/parity_pilot.py
+
+WorkingDirectory=/home/i030983/tradingbot-tools
+
+# tradingbot-bots has no checkout at ~/tradingbot-bots on this VM; the
+# deployed bots package lives at ~/tradingbots (trading/ package root).
+Environment=PYTHONPATH=/home/i030983/tradingbot-tools:/home/i030983/tradingbots
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/usr/bin/python3 -m backtest.automation.parity_pilot --days 14 --hourly-dir /home/i030983/tradingbots/data/bars_1h --state-dir /home/i030983/tradingbots/data/golden --ticks-dir /home/i030983/tradingbots/data/ticks --post-firestore --out /home/i030983/tradingbots/data/parity/latest
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=parity-pilot
+
+# Sliced replays for ~14 days x 7 symbols take minutes; NVDA tick loads
+# are the long pole. 30 min bounds a hung run; rerun is idempotent
+# (same-day Firestore doc overwritten).
+TimeoutStartSec=1800s
+MemoryMax=3G
+CPUQuota=50%
+
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

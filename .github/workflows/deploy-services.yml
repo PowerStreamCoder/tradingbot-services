@@ -394,7 +394,8 @@ jobs:
                         sentinel-audit.timer ib-gateway-live-start.service \
                         ib-gateway-live-start.timer tick-harvest.service \
                         tick-harvest.timer golden-harvest.service \
-                        golden-harvest.timer \
+                        golden-harvest.timer parity-pilot.service \
+                        parity-pilot.timer \
                         "service-failure-notifier@.service"; do
               sudo chown root:root "/etc/systemd/system/$unit" 2>/dev/null || true
               sudo chmod 644 "/etc/systemd/system/$unit" 2>/dev/null || true
@@ -456,6 +457,8 @@ jobs:
               /etc/systemd/system/tick-harvest.timer \
               /etc/systemd/system/golden-harvest.service \
               /etc/systemd/system/golden-harvest.timer \
+              /etc/systemd/system/parity-pilot.service \
+              /etc/systemd/system/parity-pilot.timer \
               "/etc/systemd/system/service-failure-notifier@.service" 2>&1 \
               | grep -v snapd || true)
             if [ -n "$PROBLEMS" ]; then
@@ -571,6 +574,16 @@ jobs:
               echo "⚠️  harvest_golden_snapshots.py not found - skipping golden-harvest.timer."
               echo "    Deploy tradingbot-tools to the VM first."
             fi
+            # Same gate for the parity pilot (tools#279): needs the pilot
+            # module from the tools deploy plus the bots package on
+            # PYTHONPATH (wired in the unit; no ~/tradingbot-bots here).
+            if [ -f /home/i030983/tradingbot-tools/backtest/automation/parity_pilot.py ]; then
+              sudo systemctl enable --now parity-pilot.timer
+              echo "✅ parity-pilot.timer enabled (pilot module present)"
+            else
+              echo "⚠️  parity_pilot.py not found - skipping parity-pilot.timer."
+              echo "    Deploy tradingbot-tools to the VM first."
+            fi
             echo "✅ Timers enabled and active"
             echo ""
             echo "⏰ Start timer next fire:"
@@ -589,6 +602,8 @@ jobs:
             systemctl show tick-harvest.timer --property=NextElapseUSecRealtime --value || true
             echo "⏰ Golden harvest timer next fire:"
             systemctl show golden-harvest.timer --property=NextElapseUSecRealtime --value || true
+            echo "⏰ Parity pilot timer next fire:"
+            systemctl show parity-pilot.timer --property=NextElapseUSecRealtime --value || true
           EOF
 
       - name: Show service status
