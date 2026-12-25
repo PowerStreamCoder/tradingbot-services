@@ -19,6 +19,7 @@ Modes:
 """
 
 import sys
+import math
 import socket
 import argparse
 import logging
@@ -121,6 +122,34 @@ def _verify_live_account(ib_live, live_port: int) -> bool:
     return True
 
 
+def _is_valid_price(value) -> bool:
+    """True only for a finite, positive numeric price.
+
+    IBKR reports absent ticker fields as NaN, not None. NaN is truthy, so a
+    bare ``marketPrice() or last or close`` chain stops at the first NaN and
+    never falls through (2026-12-25 incident: marketPrice/last were NaN);
+    NaN > 0 is also False, so NaN must be rejected explicitly.
+    """
+    if value is None:
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except TypeError:
+        return False
+
+
+def _live_price(ticker):
+    """First valid live field (marketPrice, then last), or None.
+
+    ``close`` (prior session) is deliberately NOT consulted: accepting a
+    frozen prior close would let a dead feed pass the real-time gate.
+    """
+    for candidate in (ticker.marketPrice(), ticker.last):
+        if _is_valid_price(candidate):
+            return candidate
+    return None
+
+
 def _verify_market_data(ib_live, stock_cls) -> bool:
     """
     Test live market data quote for SPY.
@@ -135,14 +164,20 @@ def _verify_market_data(ib_live, stock_cls) -> bool:
         start_wait = time.time()
         while time.time() - start_wait < 5.0:
             ib_live.sleep(0.5)
-            price = ticker.marketPrice() or ticker.last or ticker.close
-            if price is not None and price > 0:
+            price = _live_price(ticker)
+            if price is not None:
                 logger.info(f"✅ Live Market Data Feed Verified: SPY quote = ${price:.2f}")
                 return True
 
+        # Dump the raw fields so the journal itself distinguishes "exchange
+        # closed / no ticks yet" (all live fields NaN/-1, close populated)
+        # from a genuinely broken feed, instead of always blaming the
+        # subscription (2026-12-25 Christmas false alarm).
         logger.error(
             "❌ Could not obtain real-time SPY quote within 5.0 seconds. "
-            "Verify IBKR live market data subscriptions for US Equities."
+            "Verify IBKR live market data subscriptions for US Equities. "
+            f"(marketPrice={ticker.marketPrice()} last={ticker.last} "
+            f"bid={ticker.bid} ask={ticker.ask} close={ticker.close})"
         )
         return False
     except Exception as e:
