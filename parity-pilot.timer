@@ -1,0 +1,20 @@
+[Unit]
+Description=Schedule Nightly Backtest Parity Pilot (7:30 PM ET, Weekdays)
+Documentation=https://github.com/PowerStreamCoder/tradingbot-tools/issues/279
+
+[Timer]
+# 19:30 ET Mon-Fri: after the 16:39 stop, 16:45 auditor, 17:30 golden
+# harvest and 18:30 tick harvest start (that job is network-bound
+# paging; this one is CPU-bound replay with a 50% quota, so overlap is
+# safe). Persistent catch-up after downtime reposts the rolling window
+# under the catch-up date's doc id — same-session reruns overwrite.
+OnCalendar=Mon..Fri 19:30:00 America/New_York
+
+Persistent=true
+
+RandomizedDelaySec=120
+
+Unit=parity-pilot.service
+
+[Install]
+WantedBy=timers.target
