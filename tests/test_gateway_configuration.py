@@ -386,6 +386,70 @@ class TestGatewayConfiguration(unittest.TestCase):
         # Both readiness paths gate on the full smoke result.
         self.assertEqual(content.count("if ! verify_full_smoke"), 2)
 
+    def test_live_gateway_starter_skips_smoke_gate_on_us_holiday(self):
+        """Regression (2026-12-25): on Christmas Day (Friday, US market
+        holiday) the 08:35 starter fired anyway, no SPY tick could ever
+        arrive from a closed exchange, and the full smoke gate paged as a
+        false alarm. The starter must consult the canonical bots calendar
+        (trading.market_hours.is_us_holiday) and skip silently on holidays,
+        while failing OPEN (gate still runs) if the calendar is missing.
+        """
+        import sys
+        import tempfile
+
+        starter = os.path.join(self.repo_root, "scripts", "start-live-gateway.sh")
+        res = subprocess.run(["bash", "-n", starter], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Syntax error in {starter}: {res.stderr}")
+
+        with open(starter, "r") as f:
+            content = f.read()
+        self.assertIn("is_us_market_holiday() {", content)
+        # Direct file load, not package import (review 2026-12-25: importing
+        # the trading package pulls .config/.base into the starter path).
+        self.assertIn("spec_from_file_location", content)
+        self.assertIn('"$BOTS_DIR/trading/market_hours.py"', content)
+        self.assertNotIn("\nfrom trading.market_hours import", content)
+        self.assertIn('BOTS_DIR="${BOTS_DIR:-/home/i030983/tradingbots}"', content)
+        guard = 'if [ "${LIVE_GATEWAY_START_FORCE:-0}" != "1" ] && is_us_market_holiday; then'
+        self.assertIn(guard, content)
+        self.assertIn("US market holiday today", content)
+        # The guard must precede both gateway_ready paths (already-running
+        # and just-started) so neither reaches the SPY-quote gate.
+        self.assertLess(content.index(guard), content.index("if gateway_ready; then"))
+
+        # Behavioural: extract the function and drive it with a stub
+        # canonical calendar (loaded directly by path, no package needed).
+        with tempfile.TemporaryDirectory() as td:
+            pkg = os.path.join(td, "trading")
+            os.makedirs(pkg)
+            calendar = os.path.join(pkg, "market_hours.py")
+            with open(calendar, "w") as f:
+                f.write(
+                    "import os\n"
+                    "def is_us_holiday(ts):\n"
+                    "    return os.environ.get('MOCK_HOLIDAY') == '1'\n"
+                )
+            script = f"""
+            export VENV_PYTHON="{sys.executable}"
+            export BOTS_DIR="{td}"
+            eval "$(sed -n '/^is_us_market_holiday()/,/^}}/p' '{starter}')"
+            export MOCK_HOLIDAY=1
+            is_us_market_holiday || exit 10
+            export MOCK_HOLIDAY=0
+            is_us_market_holiday && exit 11
+            export BOTS_DIR="/nonexistent-bots-dir"
+            is_us_market_holiday && exit 12
+            export BOTS_DIR="{td}"
+            printf 'raise RuntimeError("broken calendar")\\n' > "{calendar}"
+            is_us_market_holiday && exit 13
+            exit 0
+            """
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertEqual(
+                res.returncode, 0,
+                f"Holiday-guard behaviour failed (code {res.returncode}): {res.stderr}",
+            )
+
     def test_gateway_wait_loops_use_wall_clock_deadline(self):
         """Wait budgets must be wall-clock, or probe time outlives TimeoutStartSec.
 
