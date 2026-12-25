@@ -76,18 +76,39 @@ is_us_market_holiday() {
     # True only when the canonical bots calendar positively identifies today
     # (ET) as a US market holiday. Fails OPEN (return 1 = not a holiday, so
     # the full gate still runs and still pages) when the venv or bots deploy
-    # is unavailable — a broken calendar import must never silently skip the
-    # #62 feed check on a real trading day.
-    if [ ! -x "$VENV_PYTHON" ] || [ ! -d "$BOTS_DIR/trading" ]; then
+    # is unavailable — a broken calendar must never silently skip the #62
+    # feed check on a real trading day.
+    #
+    # market_hours.py is loaded directly by path, NOT via
+    # `from trading.market_hours import ...`: the trading package __init__
+    # pulls in .config/.base (heavy chain, ~0.6s on the VM and a needless
+    # failure surface for a systemd starter), while market_hours.py itself
+    # needs only the stdlib. Review of the first version of this guard
+    # (2026-12-25) found the package import measured 10x slower on the VM.
+    local calendar="$BOTS_DIR/trading/market_hours.py"
+    if [ ! -x "$VENV_PYTHON" ] || [ ! -f "$calendar" ]; then
         echo "⚠️ US holiday calendar unavailable (venv/bots deploy missing); not skipping the smoke gate."
         return 1
     fi
-    PYTHONPATH="$BOTS_DIR${PYTHONPATH:+:$PYTHONPATH}" "$VENV_PYTHON" -c '
+    "$VENV_PYTHON" -c '
+import importlib.util, sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from trading.market_hours import is_us_holiday
-raise SystemExit(0 if is_us_holiday(datetime.now(ZoneInfo("America/New_York"))) else 1)
-' 2>/dev/null
+try:
+    spec = importlib.util.spec_from_file_location("bots_market_hours", sys.argv[1])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses in market_hours.py need this
+    spec.loader.exec_module(module)
+except Exception:
+    raise SystemExit(2)
+raise SystemExit(0 if module.is_us_holiday(datetime.now(ZoneInfo("America/New_York"))) else 1)
+' "$calendar" 2>/dev/null
+    local rc=$?
+    if [ "$rc" -eq 2 ]; then
+        echo "⚠️ US holiday calendar failed to load; not skipping the smoke gate."
+        return 1
+    fi
+    return "$rc"
 }
 
 in_preopen_window() {
@@ -134,7 +155,7 @@ verify_full_smoke() {
 # do not page. Checked before both the already-running and just-started
 # paths; LIVE_GATEWAY_START_FORCE=1 bypasses for a manual check.
 if [ "${LIVE_GATEWAY_START_FORCE:-0}" != "1" ] && is_us_market_holiday; then
-    echo "US market holiday today; exchanges closed, so the SPY quote gate cannot pass. Skipping live-gateway start/smoke gate."
+    echo "US market holiday today; exchanges closed, so the SPY quote gate cannot pass. Skipping live-gateway start/smoke gate (LIVE_GATEWAY_START_FORCE=1 runs it anyway)."
     exit 0
 fi
 

@@ -404,7 +404,11 @@ class TestGatewayConfiguration(unittest.TestCase):
         with open(starter, "r") as f:
             content = f.read()
         self.assertIn("is_us_market_holiday() {", content)
-        self.assertIn("from trading.market_hours import is_us_holiday", content)
+        # Direct file load, not package import (review 2026-12-25: importing
+        # the trading package pulls .config/.base into the starter path).
+        self.assertIn("spec_from_file_location", content)
+        self.assertIn('"$BOTS_DIR/trading/market_hours.py"', content)
+        self.assertNotIn("\nfrom trading.market_hours import", content)
         self.assertIn('BOTS_DIR="${BOTS_DIR:-/home/i030983/tradingbots}"', content)
         guard = 'if [ "${LIVE_GATEWAY_START_FORCE:-0}" != "1" ] && is_us_market_holiday; then'
         self.assertIn(guard, content)
@@ -414,13 +418,12 @@ class TestGatewayConfiguration(unittest.TestCase):
         self.assertLess(content.index(guard), content.index("if gateway_ready; then"))
 
         # Behavioural: extract the function and drive it with a stub
-        # canonical calendar.
+        # canonical calendar (loaded directly by path, no package needed).
         with tempfile.TemporaryDirectory() as td:
             pkg = os.path.join(td, "trading")
             os.makedirs(pkg)
-            with open(os.path.join(pkg, "__init__.py"), "w") as f:
-                f.write("")
-            with open(os.path.join(pkg, "market_hours.py"), "w") as f:
+            calendar = os.path.join(pkg, "market_hours.py")
+            with open(calendar, "w") as f:
                 f.write(
                     "import os\n"
                     "def is_us_holiday(ts):\n"
@@ -436,6 +439,9 @@ class TestGatewayConfiguration(unittest.TestCase):
             is_us_market_holiday && exit 11
             export BOTS_DIR="/nonexistent-bots-dir"
             is_us_market_holiday && exit 12
+            export BOTS_DIR="{td}"
+            printf 'raise RuntimeError("broken calendar")\\n' > "{calendar}"
+            is_us_market_holiday && exit 13
             exit 0
             """
             res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
