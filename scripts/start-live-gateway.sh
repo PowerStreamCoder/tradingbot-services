@@ -18,6 +18,11 @@
 # readiness (bounded retries), and its failure exits 1 so the unit's
 # OnFailure notifier pages the operator before the fleet starts. The fleet's
 # own ExecStartPre gate (wait-for-live-gateway.sh) is unchanged.
+#
+# US market holidays are skipped silently (2026-12-25 Christmas incident:
+# the timer/weekday window fired on a closed exchange, no SPY tick could
+# ever arrive, and the full gate paged spuriously). LIVE_GATEWAY_START_FORCE=1
+# bypasses the holiday skip for an intentional manual check.
 
 set -uo pipefail
 
@@ -27,6 +32,10 @@ PORT="${IB_LIVE_PORT:-4001}"
 READY_TIMEOUT="${LIVE_GATEWAY_READY_TIMEOUT:-240}"
 SMOKE_TEST="$SCRIPT_DIR/smoke-test-live-gateway.py"
 VENV_PYTHON="/home/i030983/venv311/bin/python3"
+# Canonical US holiday calendar lives in the bots deploy (single source of
+# truth: trading/market_hours.py:is_us_holiday) — services must not fork a
+# second holiday list that can drift. BOTS_DIR mirrors trade-log-auditor.
+BOTS_DIR="${BOTS_DIR:-/home/i030983/tradingbots}"
 # Full post-launch gate (#62). Distinct client id from the readiness probe
 # (94) and the fleet gate (97). Retries absorb a transient pre-open quote
 # miss; worst case ~3*(connect+SPY window)+sleeps stays well inside the
@@ -61,6 +70,24 @@ live_gateway_authenticated() {
 
 gateway_ready() {
     port_listening "$PORT" && live_gateway_authenticated
+}
+
+is_us_market_holiday() {
+    # True only when the canonical bots calendar positively identifies today
+    # (ET) as a US market holiday. Fails OPEN (return 1 = not a holiday, so
+    # the full gate still runs and still pages) when the venv or bots deploy
+    # is unavailable — a broken calendar import must never silently skip the
+    # #62 feed check on a real trading day.
+    if [ ! -x "$VENV_PYTHON" ] || [ ! -d "$BOTS_DIR/trading" ]; then
+        echo "⚠️ US holiday calendar unavailable (venv/bots deploy missing); not skipping the smoke gate."
+        return 1
+    fi
+    PYTHONPATH="$BOTS_DIR${PYTHONPATH:+:$PYTHONPATH}" "$VENV_PYTHON" -c '
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from trading.market_hours import is_us_holiday
+raise SystemExit(0 if is_us_holiday(datetime.now(ZoneInfo("America/New_York"))) else 1)
+' 2>/dev/null
 }
 
 in_preopen_window() {
@@ -99,6 +126,17 @@ verify_full_smoke() {
     done
     return 1
 }
+
+# US market holiday: exchanges are closed all day, so no real-time SPY tick
+# can ever arrive and the full smoke gate would fail (and page) by
+# construction — the 2026-12-25 Christmas false alarm. Skip silently: do
+# not cold-start the gateway (no IB Key prompt on a day nobody trades) and
+# do not page. Checked before both the already-running and just-started
+# paths; LIVE_GATEWAY_START_FORCE=1 bypasses for a manual check.
+if [ "${LIVE_GATEWAY_START_FORCE:-0}" != "1" ] && is_us_market_holiday; then
+    echo "US market holiday today; exchanges closed, so the SPY quote gate cannot pass. Skipping live-gateway start/smoke gate."
+    exit 0
+fi
 
 if gateway_ready; then
     echo "Live gateway port ${PORT} is already listening; nothing to do."

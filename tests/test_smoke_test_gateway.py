@@ -3,6 +3,7 @@ Unit tests for smoke-test-live-gateway.py (Phase 1 Mandatory Live Broker Gate).
 Includes extensive edge-case testing for network errors, account validation, and data feeds.
 """
 
+import math
 import socket
 import threading
 import socketserver
@@ -337,6 +338,47 @@ class TestSmokeTestLiveGateway(unittest.TestCase):
         with patch("time.time", side_effect=[100.0, 106.0]):
             res = smoke_test._verify_market_data(mock_ib_inst, mock_stock_cls)
             self.assertFalse(res)
+
+    def test_verify_market_data_nan_market_price_falls_back_to_last(self):
+        """Regression (2026-12-25): IBKR NaN marketPrice is truthy, so the old
+        `marketPrice() or last or close` chain never reached `last`. A valid
+        last trade must verify the quote even when marketPrice is NaN."""
+        mock_ib_inst = MagicMock()
+        mock_stock_cls = MagicMock()
+
+        mock_ticker = MagicMock()
+        mock_ticker.marketPrice.return_value = math.nan
+        mock_ticker.last = 150.25
+        mock_ticker.close = math.nan
+        mock_ib_inst.reqMktData.return_value = mock_ticker
+
+        with patch("time.time", side_effect=[100.0, 100.5]):
+            res = smoke_test._verify_market_data(mock_ib_inst, mock_stock_cls)
+            self.assertTrue(res)
+
+    def test_verify_market_data_all_nan_rejected_close_not_live(self):
+        """All live fields NaN (exchange closed) must still fail — prior
+        close alone is not a real-time quote — and the timeout log must dump
+        the raw ticker fields so the journal shows why (close populated,
+        live fields NaN/-1) instead of only blaming the subscription."""
+        mock_ib_inst = MagicMock()
+        mock_stock_cls = MagicMock()
+
+        mock_ticker = MagicMock()
+        mock_ticker.marketPrice.return_value = math.nan
+        mock_ticker.last = math.nan
+        mock_ticker.bid = -1.0
+        mock_ticker.ask = -1.0
+        mock_ticker.close = 734.44
+        mock_ib_inst.reqMktData.return_value = mock_ticker
+
+        with patch("time.time", side_effect=[100.0, 106.0]):
+            with self.assertLogs("smoke_test", level="ERROR") as logs:
+                res = smoke_test._verify_market_data(mock_ib_inst, mock_stock_cls)
+            self.assertFalse(res)
+            joined = "\n".join(logs.output)
+            self.assertIn("close=734.44", joined)
+            self.assertIn("last=nan", joined)
 
     def test_verify_market_data_exception_handling(self):
         """Edge case: exception during market data request returns False."""
