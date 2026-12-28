@@ -267,7 +267,8 @@ def run_broker_handshake(
     client_id: int,
     skip_market_data: bool = False,
     timeout: float = 10.0,
-    paper_socket_reachable: bool = True
+    paper_socket_reachable: bool = True,
+    skip_paper_check: bool = False
 ) -> bool:
     """Run full read-only broker handshake via ib_insync."""
     logger.info("=" * 70)
@@ -319,24 +320,36 @@ def run_broker_handshake(
             ib_live.disconnect()
             logger.info("Disconnected read-only client from Live Gateway.")
 
-    # Cross-check Paper Gateway isolation
-    paper_ok = _cross_check_paper_gateway(
-        paper_host=paper_host,
-        paper_port=paper_port,
-        client_id=client_id,
-        timeout=timeout,
-        ib_cls=IB,
-        paper_socket_reachable=paper_socket_reachable
-    )
-    if not paper_ok:
-        logger.error("❌ Paper Gateway isolation cross-check failed.")
-        return False
+    # Cross-check Paper Gateway isolation. Readiness probes for the LIVE
+    # gateway pass --skip-paper-check: the paper cross-check must not fail
+    # the live-auth gate (2026-12-28: paper gateway stuck at its login
+    # dialog made every live-gateway readiness probe exit 1 and blocked
+    # the fleet, misreported as a live-gateway/IB Key failure). The full
+    # smoke gate (no flag) still runs the cross-check.
+    if skip_paper_check:
+        logger.warning(
+            "⚠️ Paper Gateway isolation cross-check skipped via --skip-paper-check."
+        )
+    else:
+        paper_ok = _cross_check_paper_gateway(
+            paper_host=paper_host,
+            paper_port=paper_port,
+            client_id=client_id,
+            timeout=timeout,
+            ib_cls=IB,
+            paper_socket_reachable=paper_socket_reachable
+        )
+        if not paper_ok:
+            logger.error("❌ Paper Gateway isolation cross-check failed.")
+            return False
 
     logger.info("=" * 70)
-    if skip_market_data:
+    if skip_market_data or skip_paper_check:
         logger.info(
-            "⚠️ GATE CONDITIONALLY PASSED: Live connection & isolation verified "
-            "(market data NOT verified due to --skip-market-data)."
+            "⚠️ GATE CONDITIONALLY PASSED: Live connection verified "
+            "(skipped checks:"
+            f" market_data={'yes' if skip_market_data else 'no'}"
+            f" paper_isolation={'yes' if skip_paper_check else 'no'})."
         )
     else:
         logger.info(
@@ -372,6 +385,11 @@ def main():
         "--skip-market-data", action="store_true",
         help="Skip market data quote subscription check"
     )
+    parser.add_argument(
+        "--skip-paper-check", action="store_true",
+        help="Skip Paper Gateway isolation cross-check (readiness probes "
+             "for the live gateway only; the full gate must not pass this)"
+    )
 
     args = parser.parse_args()
 
@@ -400,7 +418,8 @@ def main():
         client_id=args.client_id,
         skip_market_data=args.skip_market_data,
         timeout=args.timeout,
-        paper_socket_reachable=paper_socket_ok
+        paper_socket_reachable=paper_socket_ok,
+        skip_paper_check=args.skip_paper_check
     )
 
     sys.exit(0 if broker_ok else 1)
