@@ -259,6 +259,39 @@ class TestSmokeTestLiveGateway(unittest.TestCase):
             )
             self.assertTrue(result)
 
+    def test_broker_handshake_skip_paper_check_bypasses_cross_check(self):
+        """Readiness probes (--skip-paper-check): a broken Paper Gateway must
+        not fail the LIVE auth gate (2026-12-28 incident). The same mock
+        returns a U account for both ports, so the paper cross-check would
+        fail closed without the skip; with it the handshake passes."""
+        mock_ib_class = MagicMock()
+        mock_ib_inst = MagicMock()
+        mock_ib_class.return_value = mock_ib_inst
+
+        mock_ib_inst.isConnected.return_value = True
+        mock_ib_inst.managedAccounts.return_value = ["U1234567"]
+
+        mock_util = MagicMock()
+        mock_stock = MagicMock()
+
+        mock_ib_insync = MagicMock()
+        mock_ib_insync.IB = mock_ib_class
+        mock_ib_insync.Stock = mock_stock
+        mock_ib_insync.util = mock_util
+
+        with patch.dict("sys.modules", {"ib_insync": mock_ib_insync}):
+            result = smoke_test.run_broker_handshake(
+                live_host="127.0.0.1",
+                live_port=4001,
+                paper_host="127.0.0.1",
+                paper_port=4002,
+                client_id=97,
+                skip_market_data=True,
+                paper_socket_reachable=True,
+                skip_paper_check=True
+            )
+            self.assertTrue(result)
+
     def test_broker_handshake_cleans_whitespace_and_case(self):
         """Edge case: Handles leading/trailing whitespace and lowercase 'u'."""
         mock_ib_class = MagicMock()

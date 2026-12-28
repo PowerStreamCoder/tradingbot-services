@@ -42,7 +42,7 @@ live_gateway_authenticated() {
     if [ ! -x "$VENV_PYTHON" ] || [ ! -f "$SMOKE_TEST" ]; then
         return 0
     fi
-    "$VENV_PYTHON" "$SMOKE_TEST" --skip-market-data --timeout 10 --client-id 97 >/dev/null 2>&1
+    "$VENV_PYTHON" "$SMOKE_TEST" --skip-market-data --skip-paper-check --timeout 10 --client-id 97 >/dev/null 2>&1
 }
 
 gateway_ready() {
