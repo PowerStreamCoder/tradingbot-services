@@ -5,6 +5,12 @@ state and posts to Firestore parity_reports (tools#279 gate-1 evidence
 accrual). Pins: post-close timing, the deployed-bots PYTHONPATH (there
 is no ~/tradingbot-bots checkout on the VM), rolling-window invocation,
 and conditional enablement in the deploy workflow.
+
+Synth ticks are pinned deliberately (tools#279, 2026-12-28): real-tick
+replay timed out the first nightly run (one NVDA session = 1.88M ticks,
+>170s on the VM) while synth sessions take seconds, and the baseline
+gate evidence (parity_reports/2026-12-25, replay_tick_rows=0) is
+synth-tick. Real-tick mode stays available for targeted manual runs.
 """
 
 import re
@@ -28,7 +34,8 @@ def test_service_invocation_and_vm_paths():
     assert "--post-firestore" in SERVICE
     assert "--state-dir /home/i030983/tradingbots/data/golden" in SERVICE
     assert "--hourly-dir /home/i030983/tradingbots/data/bars_1h" in SERVICE
-    assert "--ticks-dir /home/i030983/tradingbots/data/ticks" in SERVICE
+    # No --ticks-dir: nightly runs synth ticks (see module docstring).
+    assert "--ticks-dir" not in SERVICE
     # No ~/tradingbot-bots checkout exists on the VM; the deployed bots
     # package at ~/tradingbots must be on PYTHONPATH for `trading.*`.
     assert "PYTHONPATH=/home/i030983/tradingbot-tools:/home/i030983/tradingbots" in SERVICE
@@ -36,7 +43,7 @@ def test_service_invocation_and_vm_paths():
 
 
 def test_service_bounds():
-    assert "TimeoutStartSec=1800s" in SERVICE
+    assert "TimeoutStartSec=3600s" in SERVICE
     assert "MemoryMax=3G" in SERVICE
     assert "CPUQuota=50%" in SERVICE
 
